@@ -17,6 +17,7 @@ import { renderCompiled } from './synth.js'
 import { isVst2Plugin, renderVst, renderVst2, renderVstBatch } from './vst-host.js'
 import { renderHwTracks } from './hw-track.js'
 import { renderAudioTracks } from './audio-track.js'
+import { renderProviderTracks } from './provider-track.js'
 import { encodeMidiFile } from './midi-file.js'
 
 /** A VST part is rendered one plugin process at a time; 20k notes is already
@@ -338,7 +339,7 @@ export async function renderMixWithParts(compiled, {
   })
   // A score made only of outside parts has no SoundFont half to render, and
   // asking `renderCompiled` for one would throw on the empty bank list.
-  const hasFontPart = compiled.tracks.some((track) => !(track.vst && track.vst.plugin) && !track.hw)
+  const hasFontPart = compiled.tracks.some((track) => !(track.vst && track.vst.plugin) && !track.hw && !track.provider)
   const soundfont = hasFontPart
     ? await renderCompiled(compiled, {
       ...soundFontOptions,
@@ -350,14 +351,19 @@ export async function renderMixWithParts(compiled, {
   // Recorded parts: a wav is read and scaled, no subprocess involved. It joins
   // the same sum as everything else so one master gain still covers the score.
   const recorded = await renderAudioTracks(compiled, { sampleRate: rate, durationSec: total })
+  // Another process renders its own part (a singer, a model): it joins the same
+  // sum, so it is mixed like a plugin or a recording rather than baked in.
+  const provided = await renderProviderTracks(compiled, { sampleRate: rate, durationSec: total })
   const channels = emptyPair(frames)
   for (let ch = 0; ch < 2; ch++) {
     const fromFont = soundfont?.channels[ch]
     const fromVst = vst?.channels[ch]
     const fromHw = hw?.channels[ch]
     const fromAudio = recorded?.mixed?.[ch]
+    const fromProvider = provided?.mixed?.[ch]
     for (let i = 0; i < frames; i++) {
-      channels[ch][i] = (fromFont?.[i] ?? 0) + (fromVst?.[i] ?? 0) + (fromHw?.[i] ?? 0) + (fromAudio?.[i] ?? 0)
+      channels[ch][i] = (fromFont?.[i] ?? 0) + (fromVst?.[i] ?? 0) + (fromHw?.[i] ?? 0)
+        + (fromAudio?.[i] ?? 0) + (fromProvider?.[i] ?? 0)
     }
   }
   const gain = normalize ? normalise(channels, peakDb) : { appliedGain: 1, peakBeforeDb: toDb(peakOf(channels)) }
@@ -377,6 +383,8 @@ export async function renderMixWithParts(compiled, {
     vstErrors: vst?.errors ?? [],
     audioParts: recorded?.parts ?? [],
     audioErrors: recorded?.errors ?? [],
+    providerParts: provided?.parts ?? [],
+    providerErrors: provided?.errors ?? [],
     hwParts: hw?.parts ?? [],
     hwErrors: hw?.errors ?? [],
   }

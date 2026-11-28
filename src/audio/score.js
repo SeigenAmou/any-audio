@@ -243,6 +243,26 @@ function midiSpecPresent(track) {
   return track.midi !== undefined || track.hw !== undefined
 }
 
+// A provider is another process that renders the part: a singing synthesiser,
+// a continuation model, a user's own sampler. docs/source-protocol.md is the
+// contract; this is only the shape of the spec written in a score.
+function normalizeProvider(spec, trackName) {
+  if (typeof spec === 'string' && spec.trim()) return { command: spec.trim() }
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw new Error(`track "${trackName}": provider must be a command string or an object like {command, args, source}`)
+  }
+  const command = typeof spec.command === 'string' ? spec.command.trim() : ''
+  if (!command) throw new Error(`track "${trackName}": provider needs a "command" to run`)
+  return {
+    command,
+    ...(Array.isArray(spec.args) ? { args: spec.args.map((value) => String(value)) } : {}),
+    ...(typeof spec.cwd === 'string' && spec.cwd.trim() ? { cwd: spec.cwd.trim() } : {}),
+    ...(spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env) ? { env: { ...spec.env } } : {}),
+    ...(typeof spec.source === 'string' && spec.source.trim() ? { source: spec.source.trim() } : {}),
+    ...(typeof spec.preset === 'string' && spec.preset.trim() ? { preset: spec.preset.trim() } : {}),
+  }
+}
+
 function normalizeAudio(spec, trackName) {
   if (spec === undefined || spec === null || spec === false) return undefined
   const raw = typeof spec === 'string' ? { path: spec } : spec
@@ -417,7 +437,7 @@ function collectNotes(track, warn, drums = false, timeMap = null) {
     return parsePitch(value)
   }
   track.notes.forEach((entry, index) => {
-    let start, duration, pitch, velocity, art, expr
+    let start, duration, pitch, velocity, art, expr, lyric
     if (Array.isArray(entry)) {
       ;[start, duration, pitch, velocity, art] = entry
     } else if (entry && typeof entry === 'object') {
@@ -427,6 +447,7 @@ function collectNotes(track, warn, drums = false, timeMap = null) {
       velocity = entry.v ?? entry.velocity
       art = entry.art ?? entry.articulation
       expr = entry.expr ?? entry.expression
+      lyric = entry.lyric ?? entry.syllable ?? entry.word
     } else {
       throw new Error(`track "${track.name}" note #${index} must be an array or object`)
     }
@@ -445,6 +466,11 @@ function collectNotes(track, warn, drums = false, timeMap = null) {
     // The CC11 arrival value for this track: the curve reaches `expr` when the
     // note ends and holds it until the next mark. One number and no time, so the
     // Agent writes the phrasing instead of counting seconds.
+    // A lyric belongs to the note, not the track: one syllable per pitch, and
+    // an empty string means the previous syllable is still being held.
+    if (lyric !== undefined && lyric !== null && typeof lyric !== 'string') {
+      lyric = String(lyric)
+    }
     if (expr !== undefined && expr !== null && expr !== '') {
       const value = number(expr, `note #${index} expr`)
       if (value < 0 || value > 127) warn(`track "${track.name}" note #${index} expr clamped to 0..127`)
@@ -472,6 +498,7 @@ function collectNotes(track, warn, drums = false, timeMap = null) {
         velocity: Math.max(1, Math.min(127, vel)),
         ...(art ? { art } : {}),
         ...(expr !== undefined ? { expr } : {}),
+        ...(typeof lyric === 'string' ? { lyric } : {}),
       })
     }
   })
@@ -669,7 +696,11 @@ export function compileScore(score, { sampleRate = 48000, externals = [] } = {})
     // The clash is checked before normalising: writing a file and a source on the
     // same part must say so, whichever one would otherwise win.
     const wantsAudio = track.audio !== undefined && track.audio !== null && track.audio !== false
+    const provider = track.provider !== undefined && track.provider !== null
+      ? normalizeProvider(track.provider, name)
+      : undefined
     const namedSource = vst !== undefined
+      || provider !== undefined
       || track.hw !== undefined
       || track.midi !== undefined
       || (typeof track.source === 'string' && track.source.trim() !== '')
@@ -713,8 +744,9 @@ export function compileScore(score, { sampleRate = 48000, externals = [] } = {})
     }
     const external = Boolean(vst || midi)
     let channel
-    if (audio) {
-      // A recording is not addressed by anything: no channel, no program.
+    if (audio || provider) {
+      // A recording or another process's render is not addressed by anything:
+      // no channel, no program.
       channel = undefined
     } else if (vst) {
       // A plugin part does not consume a SoundFont channel, but a multi-timbral
@@ -810,6 +842,7 @@ export function compileScore(score, { sampleRate = 48000, externals = [] } = {})
       ...(midi ? { midi } : {}),
       ...(hw ? { hw } : {}),
       ...(audio ? { audio } : {}),
+      ...(provider ? { provider } : {}),
     }
   })
 

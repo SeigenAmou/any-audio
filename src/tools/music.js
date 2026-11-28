@@ -17,6 +17,7 @@ import { hwTracksOf, renderHwStem } from '../audio/hw-track.js'
 import { resolveScorePresets } from '../audio/vst-preset.js'
 import { partTarget, rollText } from '../audio/track-view.js'
 import { audioTracksOf, loadAudioPart } from '../audio/audio-track.js'
+import { loadProviderPart, providerTracksOf } from '../audio/provider-track.js'
 import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
@@ -664,7 +665,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
         const last = notes.length ? Math.max(...notes.map((note) => note.start + note.duration)) : null
         return {
           name: track.name,
-          kind: track.vst3 ? 'vst3' : track.vst ? 'vst' : track.hw ? 'hw' : track.midi ? 'midi' : track.audio ? 'audio' : 'font',
+          kind: track.vst3 ? 'vst3' : track.vst ? 'vst' : track.provider ? 'provider' : track.hw ? 'hw' : track.midi ? 'midi' : track.audio ? 'audio' : 'font',
           notes: notes.length,
           firstNoteSec: first,
           lastNoteSec: last,
@@ -719,6 +720,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
     const vstParts = vstTracksOf(compiled)
     const hwParts = hwTracksOf(compiled)
     const audioParts = audioTracksOf(compiled)
+    const providerParts = providerTracksOf(compiled)
     // A stems render would otherwise play every hardware module twice — once for
     // the mix, once for the stem — and on a long score that second recording is
     // the one that comes back empty. The mix pass keeps its capture and the stem
@@ -728,7 +730,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
     // VST3 sidecar, our own plugin/hardware parts, or a plain SoundFont render.
     const rendered = vst3Tracks.length > 0
       ? await renderMixedScore({ compiled, sf2Compiled, plan, vst3Tracks, sampleRate, durationSec, peakDb, normalize, workspaceRoot })
-      : (vstParts.length > 0 || hwParts.length > 0 || audioParts.length > 0)
+      : (vstParts.length > 0 || hwParts.length > 0 || audioParts.length > 0 || providerParts.length > 0)
         ? await renderMixWithParts(compiled, {
           soundFontOptions: { banks: plan.banks, layout: plan.layout },
           sampleRate,
@@ -819,6 +821,10 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
         }
         if (track.audio) {
           const part = await loadAudioPart(track, { sampleRate, durationSec })
+          return { channels: part.channels, peakDb: toDb(peakOf(part.channels)), rmsDb: toDb(rmsOf(part.channels)) }
+        }
+        if (track.provider) {
+          const part = await loadProviderPart(track, { sampleRate, durationSec })
           return { channels: part.channels, peakDb: toDb(peakOf(part.channels)), rmsDb: toDb(rmsOf(part.channels)) }
         }
         if (track.vst) return renderVstStem(track, { sampleRate, durationSec, out: makeVstScratch() })
@@ -925,6 +931,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
           ? `vst: ${basename(track.vst.plugin)}`
           : track.hw ? `hw: ${track.hw.port}`
             : track.midi ? `midi: ${track.midi.port} (output only)`
+              : track.provider ? `provider: ${track.provider.command}${track.provider.source ? ` (${track.provider.source})` : ''}`
               : track.audio ? `audio: ${basename(track.audio.path)}`
                 : track.instrument,
         program: vst3 ? null : assignment?.program ?? track.program,
