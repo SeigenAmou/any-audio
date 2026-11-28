@@ -112,6 +112,8 @@
 
 `plugin` 是 64 位 `.dll` 的路径，同样必须是效果器。32 位的 `.dll` 要先经过 jBridge 这类桥接，桥接后登记的是一个 64 位 stub，可以按普通 VST2 用。
 
+> 注意：本机的 dawdreamer 0.9.0 只能把插件当乐器播放 MIDI，**没法把一段录音喂进插件的音频输入**（它的 `load_graph` 不接受 playback → plugin 的连线，实测报 `Something was wrong with the list of inputs`）。所以 VST2 效果器现在会明确报 `dawdreamer 0.9.0 cannot route recorded audio into a plugin graph`，而不是静默输出干声。要挂效果器，先用 VST3 那条路（`type: 'vst'`）。
+
 ## 录音文件也能当一条轨
 
 有些声音没法用音符写出来：一段实地录音、一个自己做好的 loop、别人给的 stem。给轨道写 `"audio"` 就把它当作一条轨参加混音：

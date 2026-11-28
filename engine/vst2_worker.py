@@ -43,6 +43,34 @@ def write_wav(path, array, sample_rate):
         handle.writeframes(interleaved)
 
 
+def read_wav_samples(path):
+    """Read a wav file into a (samples, channels) float32 array.
+
+    dawdreamer 0.9.0 has no file-reading processor; the playback processor
+    takes the samples directly, so the file is decoded here.
+    """
+    import numpy as np
+    import wave
+
+    with wave.open(str(path), "rb") as handle:
+        channels = handle.getnchannels()
+        rate = handle.getframerate()
+        width = handle.getsampwidth()
+        raw = handle.readframes(handle.getnframes())
+    if width == 2:
+        data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif width == 3:
+        bytes3 = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        value = bytes3[:, 0] | (bytes3[:, 1] << 8) | (bytes3[:, 2] << 16)
+        value = np.where(value >= 0x800000, value - 0x1000000, value)
+        data = value.astype(np.float32) / 8388608.0
+    elif width == 4:
+        data = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"unsupported sample width {width}")
+    return data.reshape(-1, channels), rate
+
+
 def wav_frames(path):
     """How many frames a wav file holds; 0 when it cannot be read."""
     try:
@@ -68,17 +96,29 @@ def handle_process(engine, processor, request, sample_rate):
     if not source or not out:
         return {"ok": False, "kind": "param", "error": "in and out are required for process"}
 
+    warnings = []
     duration = float(request.get("durationSec") or 0)
     if duration <= 0:
         frames = wav_frames(source)
         duration = (frames / float(sample_rate)) if frames else 4.0
 
-    reader = engine.make_audio_file_processor("in", source)
-    engine.load_graph([(reader, [processor])])
+    data, in_rate = read_wav_samples(source)
+    if int(in_rate) != int(sample_rate):
+        warnings.append(f"the input runs at {in_rate} Hz but the graph runs at {sample_rate} Hz")
+    reader = engine.make_playback_processor("in", data)
+    try:
+        engine.load_graph([(processor, [reader])])
+    except Exception as exc:  # pragma: no cover - depends on the dawdreamer version
+        raise WorkerError(
+            "process",
+            "dawdreamer 0.9.0 cannot route recorded audio into a plugin graph "
+            f"({exc}); a VST2 effect needs a renderer that accepts an audio input",
+        ) from exc
     engine.render(duration)
     audio = np.asarray(engine.get_audio(), dtype="float32")
     if audio.ndim == 1:
-        audio = audio.reshape(1, -1)
+        audio = audio.reshape(-1, 1)
+    audio = audio.T  # (samples, channels) -> (channels, samples)
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0
     rms = float(np.sqrt(np.mean(np.square(audio, dtype="float64")))) if audio.size else 0.0
     write_wav(out, audio, sample_rate)
@@ -89,6 +129,7 @@ def handle_process(engine, processor, request, sample_rate):
         "frames": int(audio.shape[1]),
         "channels": int(audio.shape[0]),
         "durationSec": round(audio.shape[1] / float(sample_rate), 3),
+        "warnings": warnings,
     }
 
 
