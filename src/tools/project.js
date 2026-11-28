@@ -593,6 +593,10 @@ async function runRender(workspaceRoot, args, exec) {
   const clipAdvice = lifted && !caught
     ? 'the bus loudness effect raised the level and nothing catches the peaks; add a limiter at the end of the chain ({"type":"limiter","ceilingDb":-0.5}) or lower its targetLufs'
     : 'the normalization gain was measured on an earlier mix and is stale after the clip gains changed; lower the master fader (target:"project", field:"masterFaderDb") or the clip gains'
+  // A peak that sits just under 0 has no room left: the next clip gain or effect
+  // tips it over, and PCM16 clips whatever is above 0 when it is written. Say it
+  // now rather than after the damage.
+  const nearCeiling = !clipping && Number(result.peakDb) > -0.5
   return {
     ok: true,
     mode: 'render',
@@ -605,7 +609,9 @@ async function runRender(workspaceRoot, args, exec) {
     clipping,
     warning: clipping
       ? `peak ${Number(result.peakDb).toFixed(1)} dBFS is above 0 — the mix clips. ${clipAdvice}, then render again.`
-      : null,
+      : nearCeiling
+        ? `peak ${Number(result.peakDb).toFixed(1)} dBFS leaves almost no headroom; the next gain change or effect will clip it.`
+        : null,
     trackCount: result.trackCount,
     clipCount: result.clipCount,
   }
