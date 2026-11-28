@@ -115,7 +115,7 @@ export const vstToolDefinition = finalizeTool({
   parameters: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['scan', 'info', 'render', 'status', 'preset'], description: 'scan = list installed plugins; info = describe one plugin; render = play notes through one plugin; status = is the Python bridge ready; preset = save/list/show/import/remove a patch.' },
+      action: { type: 'string', enum: ['scan', 'info', 'render', 'status', 'host', 'preset'], description: 'scan = list installed plugins; info = describe one plugin; render = play notes through one plugin; status = is the Python bridge ready; host = what host name a plugin sees today (a capability record, L7); preset = save/list/show/import/remove a patch.' },
       plugin: { type: 'string', description: 'Full path to the .vst3 (from action "scan"). Required for info and render.' },
       notes: { type: 'array', description: 'Notes as [startSec, durSec, midi, velocity, channel?]. Seconds on the clip timeline, midi 0..127, velocity 1..127; channel defaults to 0.', items: { type: 'array', items: { type: 'number' } } },
       score: { oneOf: [{ type: 'object' }, { type: 'string' }], description: 'Alternative to notes: a score object (or .json path) whose first track with notes is played. Useful when the part was already written for anyaudio_music.' },
@@ -144,6 +144,9 @@ export const vstToolDefinition = finalizeTool({
       properties: {
         ok: { type: 'boolean' },
         action: { type: 'string' },
+        vst3: { type: 'object', additionalProperties: true },
+        vst2: { type: 'object', additionalProperties: true },
+        note: { type: 'string' },
         available: { type: 'boolean' },
         python: { type: 'string' },
         pedalboard: { type: 'string' },
@@ -164,6 +167,12 @@ export const vstToolDefinition = finalizeTool({
       },
     },
     render: textRenderer((args, value) => {
+      if (value.action === 'host') {
+        const line = (side) => side?.host
+          ? `${side.host}${side.version ? ` ${side.version}` : ''}`
+          : (side?.error ?? 'unavailable')
+        return [`VST3 host name: ${line(value.vst3)}`, `VST2 host name: ${line(value.vst2)}`, '', value.note ?? ''].join('\n')
+      }
       if (value.action === 'scan') {
         const rows = (value.plugins ?? []).map((entry) => {
           const tags = [
@@ -245,6 +254,26 @@ export const vstToolDefinition = finalizeTool({
     if (action === 'status') {
       const status = await vstStatus()
       return { ok: status.available, action, ...status }
+    }
+
+    if (action === 'host') {
+      // A capability record, not a capability: it says what a plugin is told
+      // today, so "make it think it is Cubase" can be scoped later without
+      // guessing. Nothing here changes how a plugin is loaded.
+      const status = await vstStatus()
+      const vst3 = status.available
+        ? { host: 'pedalboard (JUCE)', version: status.pedalboard ?? null }
+        : { host: null, error: status.error ?? 'the VST3 bridge is not ready' }
+      const vst2 = status.vst2?.available
+        ? { host: 'dawdreamer', version: status.vst2.dawdreamer ?? null }
+        : { host: null, error: status.vst2?.error ?? 'the VST2 bridge is not ready' }
+      return {
+        ok: true,
+        action,
+        vst3,
+        vst2,
+        note: 'A plugin sees pedalboard or dawdreamer as its host today, never a DAW brand. Impersonating one would have to be patched into the renderer itself — recorded here so a later decision is made against measured facts.',
+      }
     }
 
     if (action === 'preset') {
