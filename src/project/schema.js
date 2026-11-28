@@ -24,7 +24,7 @@ export const MATERIAL_KINDS = ['music', 'music-stem', 'tts', 'sing', 'sfx', 'amb
  * chain. An empty chain is omitted rather than written as `[]`, so a project
  * without effects looks exactly like one written before this field existed.
  */
-export const FX_TYPES = ['eq', 'compressor', 'limiter', 'reverb', 'delay', 'duck', 'pitch']
+export const FX_TYPES = ['eq', 'compressor', 'limiter', 'reverb', 'delay', 'duck', 'pitch', 'width', 'loudness', 'multiband']
 export const MAX_FX_PER_CHAIN = 24
 export const MAX_EQ_BANDS = 6
 
