@@ -43,7 +43,7 @@ function pitchRange(tracks, inSec, endSec) {
  * `inSec`/`outSec` are the material window the clip shows; notes are clipped to
  * it so a trimmed clip does not paint outside its own box.
  */
-export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, color, theme }) {
+export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, color, theme, playheadSec = null }) {
   const w = Math.max(1, width)
   const h = Math.max(1, height)
   ctx.clearRect(0, 0, w, h)
@@ -83,5 +83,16 @@ export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, co
     }
   }
   ctx.restore()
+
+  // The playhead inside a clip: the transport already draws one line across
+  // the whole timeline, but a clip's own notes scroll past it, so the eye
+  // needs the same mark at the material's own scale.
+  if (Number.isFinite(playheadSec) && playheadSec >= inSec && playheadSec <= end) {
+    ctx.save()
+    ctx.fillStyle = theme.fg
+    ctx.globalAlpha = 0.55
+    ctx.fillRect(Math.max(0, Math.min(w - 1, xOf(playheadSec))), 0, 1, h)
+    ctx.restore()
+  }
   return { inSec, span, width: w, height: h, xOf }
 }

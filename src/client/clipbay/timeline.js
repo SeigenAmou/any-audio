@@ -103,7 +103,7 @@ function ClipCanvas({ peaks, inSec, outSec, width, height, color }) {
  * can draw the notes instead of leaving a person to guess the melody from the
  * waveform. A recording has no score and keeps its waveform.
  */
-function RollCanvas({ score, inSec, outSec, width, height, color }) {
+function RollCanvas({ score, inSec, outSec, width, height, color, playheadSec = null }) {
   const ref = useRef(null)
   useEffect(() => {
     const canvas = ref.current
@@ -122,6 +122,7 @@ function RollCanvas({ score, inSec, outSec, width, height, color }) {
         inSec,
         outSec,
         color,
+        playheadSec,
         theme: rollTheme(canvas.parentElement ?? document.documentElement),
       })
     } catch (error) {
@@ -129,7 +130,7 @@ function RollCanvas({ score, inSec, outSec, width, height, color }) {
       // clip keeps its box and the console keeps the reason.
       console.warn('the roll could not be drawn', error)
     }
-  }, [score, inSec, outSec, width, height, color])
+  }, [score, inSec, outSec, width, height, color, playheadSec])
   return h('canvas', {
     ref,
     // The clip owns the gesture (select, drag, trim); the picture must never
@@ -160,7 +161,7 @@ function Ruler({ scale, durationSec, onSeek }) {
   }, marks)
 }
 
-function Clip({ item, track, peaks, score, scale, height, selected, preview, audible = true, onPointerDown, onSelect }) {
+function Clip({ item, track, peaks, score, scale, height, selected, preview, audible = true, positionSec = null, onPointerDown, onSelect }) {
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
@@ -197,7 +198,15 @@ function Clip({ item, track, peaks, score, scale, height, selected, preview, aud
     },
   },
     score
-      ? h(RollCanvas, { score, inSec: item.inSec, outSec: item.outSec, width, height: height - 4, color })
+      ? h(RollCanvas, {
+        score,
+        inSec: item.inSec,
+        outSec: item.outSec,
+        width,
+        height: height - 4,
+        color,
+        playheadSec: Number.isFinite(positionSec) ? positionSec - item.startSec + (Number(item.inSec) || 0) : null,
+      })
       : h(ClipCanvas, { peaks, inSec: item.inSec, outSec: item.outSec, width, height: height - 4, color }),
     fadeIn > 0
       ? h('div', { style: { position: 'absolute', left: 0, top: 0, width: fadeIn, height: '100%', background: 'linear-gradient(to right, rgba(0,0,0,0.55), transparent)' } })
@@ -344,7 +353,7 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
   )
 }
 
-function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, positionSec = null, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, range, onRangeStart }) {
   const height = TRACK_HEIGHT
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
@@ -361,6 +370,7 @@ function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, audi
         scale,
         height,
         audible,
+        positionSec,
         selected: selection?.itemId === item.id,
         preview: drag.preview,
         onSelect: () => onClipSelect(track.id, item.id),
@@ -738,6 +748,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             scoresById,
             scale,
             headWidth,
+            positionSec,
             audible: audibleByTrack.get(track.id) !== false,
             levelDb: trackLevel(track),
             origin: trackOrigin(track),
