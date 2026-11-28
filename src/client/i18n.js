@@ -658,6 +658,10 @@ export const EN = {
   '已保存，重启 DSH 后生效': 'Saved; takes effect after DSH restarts',
   '当前生效：{0}': 'Active: {0}',
   '重启 DSH 后切换': 'switches after a DSH restart',
+  '导出峰值 {0} dBFS': 'Export peak {0} dBFS',
+  '导出峰值': 'Export peak',
+  '首次导出把混音推到多高（-24 到 0 dBFS）。归一化之后这个值不再生效：混音电平以第一次导出为准。': 'How hard the first export pushes the mix (-24 to 0 dBFS). After normalising this no longer applies — the mix level is set by that first export.',
+  '当前：{0}': 'Current: {0}',
 }
 
 // Start from the system language so the first frame is already right; the

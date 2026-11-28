@@ -19,6 +19,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { accumulateInto, applyFades, applyGainDb } from '../audio/mix.js'
 import { applyFxChain, monoEnvelope, needsTail } from '../audio/fx.js'
+import { applyVstEffect } from '../audio/vst-fx.js'
 import { dbToGain, itemParams, masterParams, panGains, resolveTrackGain } from '../client/clipbay/mix-params.js'
 import { conformChannels, encodeWav, parseWav, peakOf, resample, rmsOf, toDb } from '../audio/wav.js'
 import { findFfmpeg, runFfmpeg } from '../tools/shared.js'
@@ -173,7 +174,7 @@ export async function renderProject({ project, workspaceRoot, signal, onProgress
     // delete it. The order is pinned by a test, because getting it wrong is
     // invisible — every other assertion still passes.
     const padded = needsTail(item.fx) ? padTail(piece, Math.round(TAIL_SEC * sampleRate)) : piece
-    return applyFxChain(padded, sampleRate, item.fx, { duckEnvelopes, preserveLength: true })
+    return applyFxChain(padded, sampleRate, item.fx, { duckEnvelopes, preserveLength: true, vstEffect: applyVstEffect })
   }
 
   /** The sidechain signal: that track's clips summed, with no fader of its own. */
@@ -260,7 +261,7 @@ export async function renderProject({ project, workspaceRoot, signal, onProgress
   if (project.masterFx?.length) {
     throwIfAborted(signal)
     await prepareDuckSources(project.masterFx)
-    const processed = applyFxChain(acc, sampleRate, project.masterFx, { duckEnvelopes, preserveLength: true })
+    const processed = applyFxChain(acc, sampleRate, project.masterFx, { duckEnvelopes, preserveLength: true, vstEffect: applyVstEffect })
     // applyFxChain may return new buffers (reverb and delay allocate their own);
     // copy back so the caller keeps the same accumulator it was given.
     for (let channel = 0; channel < 2; channel++) {

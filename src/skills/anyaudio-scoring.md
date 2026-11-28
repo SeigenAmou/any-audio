@@ -95,6 +95,15 @@
 
 表本身可以从 `.csv`、`.xlsx`（每个工作表一张表）或 Google Sheets 链接导入：`{action:"orchestration_import", name:"…", path:"…"}` 或 `{action:"orchestration_import", name:"…", url:"https://docs.google.com/spreadsheets/d/…"}`，走代理时加 `"proxy":"http://127.0.0.1:7881"`。导入后表存在 `~/.dsh/anyaudio/orchestrations/`，每台机器一份。
 
+### 挂一个真实的 VST3 效果器
+
+总线（和片段的 `fx`）都可以挂一个 VST3 效果器：`{ type: 'vst', plugin: 'C:\\Program Files\\Common Files\\VST3\\Roland\\RE-201.vst3', mix: 0.6 }`。
+
+- `plugin` 是 `.vst3` 文件或包目录的路径，必须是**效果器**——乐器插件会被拒（`不是效果器插件`）。
+- `mix` 是干湿比（0–1，默认 1 表示全湿）。
+- 效果器跑在桌面渲染进程里，浏览器预览没有它；预览只跳过、导出才生效。
+- 插件崩溃或超过 120 秒，整个导出会失败并说明原因，不会静默跳过——这比"以为挂上了其实没挂"安全。
+
 ## 录音文件也能当一条轨
 
 有些声音没法用音符写出来：一段实地录音、一个自己做好的 loop、别人给的 stem。给轨道写 `"audio"` 就把它当作一条轨参加混音：

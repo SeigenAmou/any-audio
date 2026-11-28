@@ -326,7 +326,32 @@ def parse_ccs(raw, duration):
     return ccs
 
 
-def write_wav(path, audio):
+def read_wav(path):
+    """读回一段 WAV 成 (channels, samples) 的 float32 数组，采样率原样返回。"""
+    try:
+        with wave.open(str(path), "rb") as handle:
+            channels = handle.getnchannels()
+            width = handle.getsampwidth()
+            rate = handle.getframerate()
+            frames = handle.readframes(handle.getnframes())
+    except Exception as exc:
+        raise WorkerError("param", f"读 WAV 失败：{exc}")
+    if width == 2:
+        data = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+    elif width == 4:
+        data = np.frombuffer(frames, dtype="<i4").astype(np.float32) / 2147483648.0
+    elif width == 3:
+        raw = np.frombuffer(frames, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        joined = raw[:, 0] | (raw[:, 1] << 8) | (raw[:, 2] << 16)
+        data = ((joined << 8) >> 8).astype(np.float32) / 8388608.0
+    else:
+        raise WorkerError("param", f"不支持的位深：{width * 8} bit")
+    if channels > 1:
+        return np.stack([data[c::channels] for c in range(channels)]), rate
+    return data.reshape(1, -1), rate
+
+
+def write_wav(path, audio, sample_rate=SAMPLE_RATE):
     if audio.ndim == 1:
         audio = np.stack([audio, audio])
     data = np.clip(audio.T, -1.0, 1.0)
@@ -338,7 +363,7 @@ def write_wav(path, audio):
         with wave.open(str(tmp), "wb") as handle:
             handle.setnchannels(pcm.shape[1])
             handle.setsampwidth(2)
-            handle.setframerate(SAMPLE_RATE)
+            handle.setframerate(sample_rate)
             handle.writeframes(pcm.tobytes())
         os.replace(tmp, path)
     except Exception:
@@ -570,6 +595,49 @@ def handle_probe(cache, msg):
     return {"programs": named_programs(plugin)}
 
 
+def handle_process(cache, msg):
+    """把一段 WAV 送进一个效果器插件，写回处理后的 WAV。
+
+    效果器不是乐器：不预热、不喂 MIDI，直接用 pedalboard 的 process 路径。
+    """
+    plugin_raw = msg.get("plugin")
+    if not isinstance(plugin_raw, str) or not plugin_raw.strip():
+        raise WorkerError("param", "缺少 plugin：需要 VST3 效果器路径")
+    in_raw = msg.get("in")
+    if not isinstance(in_raw, str) or not in_raw.strip():
+        raise WorkerError("param", "缺少 in：需要输入 WAV 路径")
+    out_raw = msg.get("out")
+    if not isinstance(out_raw, str) or not out_raw.strip():
+        raise WorkerError("param", "缺少 out：需要输出 WAV 路径")
+    try:
+        from pedalboard import load_plugin
+    except ImportError as exc:
+        raise WorkerError("load", f"pedalboard 未安装：{exc}")
+    path = resolve_plugin_path(plugin_raw)
+    try:
+        plugin = load_plugin(str(path))
+    except Exception as exc:
+        raise WorkerError("load", f"VST3 加载失败：{exc}")
+    if getattr(plugin, "is_instrument", False):
+        raise WorkerError("load", f"不是效果器插件：{path.name}")
+    audio, rate = read_wav(Path(in_raw))
+    try:
+        processed = plugin(audio, sample_rate=rate, buffer_size=BUFFER_SIZE)
+    except Exception as exc:
+        raise WorkerError("render", f"效果器处理失败：{exc}")
+    processed = np.asarray(processed, dtype=np.float32)
+    if processed.ndim == 1:
+        processed = processed.reshape(1, -1)
+    try:
+        write_wav(Path(out_raw), processed, rate)
+    except Exception as exc:
+        raise WorkerError("render", f"写 WAV 失败：{exc}")
+    return {
+        "peak": round(_peak(processed), 4),
+        "seconds": round(processed.shape[-1] / max(rate, 1), 3),
+    }
+
+
 def selftest():
     import shutil
     import tempfile
@@ -618,12 +686,17 @@ def main(argv):
         if msg.get("op") == "shutdown":
             return 0
         op = msg.get("op")
-        if op not in ("render", "probe"):
+        if op not in ("render", "probe", "process"):
             send({"type": "result", "id": msg.get("id"), "ok": False,
                   "kind": "param", "error": f"未知 op：{msg.get('op')}"})
             continue
         try:
-            result = handle_probe(cache, msg) if op == "probe" else handle_render(cache, msg)
+            if op == "probe":
+                result = handle_probe(cache, msg)
+            elif op == "process":
+                result = handle_process(cache, msg)
+            else:
+                result = handle_render(cache, msg)
             send({"type": "result", "id": msg.get("id"), "ok": True, **result})
         except WorkerError as exc:
             if exc.kind != "param":

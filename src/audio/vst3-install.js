@@ -17,6 +17,8 @@
  * and no credentials belong in this file.
  */
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs'
+
+import { anyaudioRoot } from './home.js'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir, platform, tmpdir } from 'node:os'
@@ -56,7 +58,7 @@ export function defaultManifest() {
 export function vst3Root(options = {}) {
   const fromEnv = process.env.ANYAUDIO_VST3_DIR
   const root = options.root ?? (fromEnv && fromEnv.trim() ? fromEnv.trim() : null)
-    ?? join(homedir(), '.dsh', 'anyaudio', 'vst3')
+    ?? join(anyaudioRoot(), 'vst3')
   return resolve(root)
 }
 

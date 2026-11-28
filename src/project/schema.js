@@ -24,7 +24,7 @@ export const MATERIAL_KINDS = ['music', 'music-stem', 'tts', 'sing', 'sfx', 'amb
  * chain. An empty chain is omitted rather than written as `[]`, so a project
  * without effects looks exactly like one written before this field existed.
  */
-export const FX_TYPES = ['eq', 'compressor', 'limiter', 'reverb', 'delay', 'duck', 'pitch', 'width', 'loudness', 'multiband']
+export const FX_TYPES = ['eq', 'compressor', 'limiter', 'reverb', 'delay', 'duck', 'pitch', 'width', 'loudness', 'multiband', 'vst']
 export const MAX_FX_PER_CHAIN = 24
 export const MAX_EQ_BANDS = 6
 
@@ -33,6 +33,7 @@ const EQ_RANGE = { freqHz: [20, 20000], gainDb: [-24, 24], q: [0.1, 18] }
 
 /** Bounds per effect field; the validator refuses what it cannot represent. */
 const FX_RANGES = {
+  vst: { mix: [0, 1] },
   compressor: {
     thresholdDb: [-60, 0], ratio: [1, 20], attackSec: [0.001, 1],
     releaseSec: [0.01, 2], kneeDb: [0, 40], makeupDb: [-24, 24],
@@ -241,6 +242,11 @@ export function validateFxChain(chain, path) {
         if (band.q !== undefined) number(band.q, `${bandPath}.q`, { min: EQ_RANGE.q[0], max: EQ_RANGE.q[1] })
       })
       return
+    }
+    if (fx.type === 'vst') {
+      if (typeof fx.plugin !== 'string' || !fx.plugin.trim()) {
+        fail(`${at}.plugin must be the path of a .vst3 file`)
+      }
     }
     if (fx.type === 'duck') {
       if (typeof fx.sourceTrackId !== 'string') fail(`${at}.sourceTrackId must be a string (the track whose level drives the ducking)`)

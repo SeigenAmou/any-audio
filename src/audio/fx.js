@@ -23,6 +23,9 @@ export const FX_TYPES = [
   // The bus layer (L3): width is mid/side, loudness is an ITU-R BS.1770
   // target, multiband is three compressions split by two crossovers.
   'width', 'loudness', 'multiband',
+  // A real VST3 effect. Its sound comes from outside this file, so the
+  // chain only forwards it to whoever can host the plugin — the renderer.
+  'vst',
 ]
 
 /**
@@ -73,6 +76,8 @@ export function defaultFx(type) {
       return { type: 'loudness', targetLufs: -14 }
     case 'multiband':
       return { type: 'multiband', lowHz: 200, highHz: 4000, low: { thresholdDb: -20, ratio: 3 }, mid: { thresholdDb: -18, ratio: 2.5 }, high: { thresholdDb: -24, ratio: 4 } }
+    case 'vst':
+      return { type: 'vst', plugin: '', mix: 1 }
     default:
       throw new Error(`unknown effect type "${type}"; use ${FX_TYPES.join(', ')}`)
   }
@@ -168,6 +173,12 @@ export function resolveFx(fx) {
       return { type: 'width', width: clamp(num(fx?.width, 1.4), 0, 2) }
     case 'loudness':
       return { type: 'loudness', targetLufs: clamp(num(fx?.targetLufs, -14), -30, 0) }
+    case 'vst':
+      return {
+        type: 'vst',
+        plugin: typeof fx?.plugin === 'string' ? fx.plugin.trim() : '',
+        mix: clamp(num(fx?.mix, 1), 0, 1),
+      }
     case 'multiband':
       return {
         type: 'multiband',
@@ -807,6 +818,15 @@ export function applyFxChain(channels, sampleRate, chain, context = {}) {
       case 'width': out = applyWidth(out, fx); break
       case 'loudness': out = applyLoudness(out, sampleRate, fx); break
       case 'multiband': out = applyMultiband(out, sampleRate, fx); break
+      case 'vst':
+        // This file stays free of Node imports so the browser can bundle it.
+        // A VST3 needs a desktop process, so the caller supplies that path;
+        // without it the chain fails loudly instead of silently skipping.
+        if (typeof context.vstEffect !== 'function') {
+          throw new Error('a vst effect needs the desktop renderer (context.vstEffect)')
+        }
+        out = context.vstEffect(out, sampleRate, fx)
+        break
       default: break
     }
   }
