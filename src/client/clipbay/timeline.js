@@ -161,7 +161,51 @@ function Ruler({ scale, durationSec, onSeek }) {
   }, marks)
 }
 
-function Clip({ item, track, peaks, score, scale, height, selected, preview, audible = true, positionSec = null, onPointerDown, onSelect }) {
+/**
+ * The whole part, at a size a person can read: double-clicking a clip opens
+ * this. The strip inside a clip is a thumbnail (a few pixels per bar); the
+ * notes are still there, so the same painter draws them larger.
+ */
+function RollSheet({ item, score, onClose }) {
+  const surface = useSurface()
+  const width = Math.min(1100, Math.round((globalThis.innerWidth || 1200) * 0.86))
+  const height = Math.max(220, Math.round(width * 0.42))
+  return h('div', {
+    onClick: onClose,
+    style: {
+      position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(0,0,0,0.45)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+    },
+  },
+    h('div', {
+      onClick: (event) => event.stopPropagation(),
+      style: {
+        background: surface, border: `1px solid ${C.border}`, borderRadius: 8,
+        padding: 14, boxShadow: '0 20px 50px rgba(0,0,0,0.45)', maxWidth: '94vw',
+      },
+    },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 } },
+        h('span', { style: { fontSize: 12, fontWeight: 600 } }, item.label || item.id),
+        h('span', { style: { ...S.mono, fontSize: 11, color: C.muted } }, `${(score?.tracks?.reduce((n, tr) => n + tr.notes.length, 0) ?? 0)} notes`),
+        h('div', { style: { flex: 1 } }),
+        h('button', {
+          onClick: onClose,
+          style: { ...S.btn, padding: '2px 10px' },
+        }, '×'),
+      ),
+      h(RollCanvas, {
+        score,
+        inSec: 0,
+        outSec: item.outSec,
+        width,
+        height,
+        color: CATEGORY_COLOR[item.category] || C.accent,
+      }),
+    ),
+  )
+}
+
+function Clip({ item, track, peaks, score, scale, height, selected, preview, audible = true, positionSec = null, onPointerDown, onSelect, onOpenRoll }) {
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
@@ -181,6 +225,11 @@ function Clip({ item, track, peaks, score, scale, height, selected, preview, aud
   return h('div', {
     onPointerDown,
     onClick: (event) => { event.stopPropagation(); onSelect() },
+    onDoubleClick: (event) => {
+      if (!score || typeof onOpenRoll !== 'function') return
+      event.stopPropagation()
+      onOpenRoll(item)
+    },
     style: {
       position: 'absolute',
       left,
@@ -353,7 +402,7 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
   )
 }
 
-function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, positionSec = null, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, positionSec = null, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, onOpenRoll, range, onRangeStart }) {
   const height = TRACK_HEIGHT
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
@@ -374,6 +423,7 @@ function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, posi
         selected: selection?.itemId === item.id,
         preview: drag.preview,
         onSelect: () => onClipSelect(track.id, item.id),
+        onOpenRoll: (target) => onOpenRoll(target, scoresById ? scoresById.get(target.material) : null),
         onPointerDown: (event) => onClipPointerDown(event, track, item),
       })),
       // The range the person dragged: drawn behind nothing, on top of the clips,
@@ -439,6 +489,8 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   }
   const duration = Math.max(contentEndSec(project), 1)
   const positionSec = transport?.positionSec ?? 0
+  // Double-clicking a clip opens its part at a readable size; null = closed.
+  const [rollSheet, setRollSheet] = useState(null)
 
   // The track heads and the sticky ruler must be opaque, and their colour has
   // to come from the shell's own background instead of a hard-coded dark value:
@@ -759,6 +811,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             selection,
             onClipPointerDown: startDrag,
             onClipSelect: (trackId, itemId) => onSelect?.(trackId, itemId),
+            onOpenRoll: (item, score) => setRollSheet(score ? { item, score } : null),
             range,
             surface,
             onRangeStart: startRange,
@@ -771,5 +824,6 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
         }),
       ),
     ),
+    rollSheet ? h(RollSheet, { item: rollSheet.item, score: rollSheet.score, onClose: () => setRollSheet(null) }) : null,
   )
 }
