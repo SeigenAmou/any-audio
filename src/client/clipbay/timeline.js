@@ -168,7 +168,7 @@ function Ruler({ scale, durationSec, onSeek }) {
  * this. The strip inside a clip is a thumbnail (a few pixels per bar); the
  * notes are still there, so the same painter draws them larger.
  */
-function RollSheet({ item, score, onClose }) {
+function RollSheet({ item, score, positionSec = null, onClose }) {
   const surface = useSurface()
   const width = Math.min(1100, Math.round((globalThis.innerWidth || 1200) * 0.86))
   const height = Math.max(220, Math.round(width * 0.42))
@@ -202,6 +202,7 @@ function RollSheet({ item, score, onClose }) {
         width,
         height,
         labels: true,
+        playheadSec: Number.isFinite(positionSec) ? positionSec : null,
         color: CATEGORY_COLOR[item.category] || C.accent,
       }),
     ),
@@ -827,6 +828,6 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
         }),
       ),
     ),
-    rollSheet ? h(RollSheet, { item: rollSheet.item, score: rollSheet.score, onClose: () => setRollSheet(null) }) : null,
+    rollSheet ? h(RollSheet, { item: rollSheet.item, score: rollSheet.score, positionSec, onClose: () => setRollSheet(null) }) : null,
   )
 }
