@@ -607,3 +607,18 @@ MuseScore General 另有一组更响的版本（`sea-shore`、`bird-tweet`、`te
 - 插件不重编码视频：`anyaudio_project mode:"render"` 的 mux 用 `-c:v copy` 复制原视频流，只重编码音频为 AAC 192k。
 - 没有 ffmpeg 时仍会输出 WAV，并提示手动 mux；也可以把 WAV 交给项目原有渲染流程（例如 imageio_ffmpeg）合并。
 - 不要覆盖原视频；输出到新文件（例如 `<原名>-anyaudio.mp4`）。
+
+## 一条轨可以交给别的进程（音源协议）
+
+谱面里写 `provider` 就把这条轨交给另一个进程渲染，协议见 `docs/source-protocol.md`：
+
+```json
+{"name":"vocal","provider":{"command":"python","args":["-m","vsqx_sdk"],"source":"vocaloid.qixuan"},
+ "notes":[{"start":0,"dur":1,"pitch":60,"lyric":"啊"},{"start":1,"dur":1,"pitch":62,"lyric":""}]}
+```
+
+- `provider` 不能和 `vst`/`hw`/`midi`/`source`/`audio` 同时写——一条轨只回答一条路。
+- `command` 是必填项，`args`/`cwd`/`env`/`source`/`preset`/`timeoutMs` 可选。
+- 音符带 `lyric`：空字符串表示延续上一个字（一字多音），`pitch: null` 是休止（唱歌类需要）。
+- 那个进程崩了只丢它自己这条轨，错误在回执的 `providerErrors` 里，别的轨照常渲完；这条轨也参与 `stems` 与总线。
+- 先 `anyaudio_vst`/`anyaudio_sources` 那种「它能做什么」是 `describe()`，工具侧没有单独动作——谱面里的 `source` 就是 `describe` 给过的 id。

@@ -111,3 +111,21 @@ AnyAudio 侧只管三件事：
 - 不做并发（一个提供者同一时刻只处理一个请求）。
 - 不做流式。
 - 不做双向适配以外的方言：VOCALOID-MCP 与 MIDI-RWKV 各自实现这个协议，AnyAudio 不为它们开特例。
+
+## 谱面里怎么写
+
+协议是给进程之间用的；谱面里只是把那个进程的名字写上：
+
+```json
+{"name":"vocal","provider":{"command":"python","args":["-m","vsqx_sdk"],"source":"vocaloid.qixuan","preset":"soft"},
+ "gainDb":-3, "pan":0,
+ "notes":[{"start":0,"dur":0.5,"pitch":60,"lyric":"啊"},{"start":0.5,"dur":0.5,"pitch":62,"lyric":"呀"}]}
+```
+
+- `provider` 与 `vst` / `hw` / `midi` / `source` / `audio` **互斥**：一条轨只回答一条路。
+- `command` 必填；`args`、`cwd`、`env`、`source`、`preset`、`timeoutMs` 可选。
+- 音符的 `lyric` 只对唱歌类提供者有意义；空字符串表示延续上一个字（一字多音），`pitch: null` 是休止。
+- 这条轨的 `notes` 会按协议排好发出去，渲染结果和录音文件走同一条求和路：有 `gainDb`、`pan`、`mixGain`，也有 stem。
+- 渲染失败只丢这一条轨：回执的 `providerErrors` 里有原因，别的轨照常渲完。
+
+`anyaudio_music {dryRun:true}` 的轨道表里，这样的轨 `kind` 写 `provider`，`target` 写 `provider: <command> (<source>)`。
