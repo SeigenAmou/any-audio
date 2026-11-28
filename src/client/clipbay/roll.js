@@ -43,7 +43,14 @@ function pitchRange(tracks, inSec, endSec) {
  * `inSec`/`outSec` are the material window the clip shows; notes are clipped to
  * it so a trimmed clip does not paint outside its own box.
  */
-export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, color, theme, playheadSec = null }) {
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+/** `60` → `C4`: the label a person reads on the keyboard. */
+function pitchName(midi) {
+  return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`
+}
+
+export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, color, theme, playheadSec = null, labels = false, bpm = null, beatsPerBar = 4 }) {
   const w = Math.max(1, width)
   const h = Math.max(1, height)
   ctx.clearRect(0, 0, w, h)
@@ -55,7 +62,10 @@ export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, co
   if (range === null) return null
   const rows = range.hi - range.lo + 1
   const rowH = h / rows
-  const xOf = (sec) => ((sec - inSec) / span) * w
+  // Labels need a gutter; a clip is a few pixels tall and does not get one.
+  const gutter = labels ? 24 : 0
+  const plotW = Math.max(1, w - gutter)
+  const xOf = (sec) => gutter + ((sec - inSec) / span) * plotW
 
   // Black-key shading, the same convention as the studio roll: it makes the
   // octave lines readable without drawing a label for every row.
@@ -65,16 +75,35 @@ export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, co
     if (![1, 3, 6, 8, 10].includes(pc)) continue
     ctx.fillStyle = typeof theme.line === 'string' && theme.line.trim() ? theme.line : theme.fg
     ctx.globalAlpha = 0.18
-    ctx.fillRect(0, h - (midi - range.lo + 1) * rowH, w, rowH)
+    ctx.fillRect(gutter, h - (midi - range.lo + 1) * rowH, plotW, rowH)
   }
   ctx.restore()
+
+  // Bar lines: without a tempo there are no bars, so this only draws when the
+  // score carries one.
+  const beatSec = Number.isFinite(bpm) && bpm > 0 ? 60 / bpm : null
+  const barSec = beatSec ? beatSec * (Number.isFinite(beatsPerBar) && beatsPerBar > 0 ? beatsPerBar : 4) : null
+  if (barSec) {
+    ctx.save()
+    ctx.strokeStyle = typeof theme.line === 'string' && theme.line.trim() ? theme.line : theme.fg
+    ctx.globalAlpha = 0.5
+    ctx.lineWidth = 1
+    for (let sec = Math.ceil(inSec / barSec) * barSec; sec <= end; sec += barSec) {
+      const x = Math.round(xOf(sec)) + 0.5
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, h)
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
 
   ctx.save()
   ctx.fillStyle = paint
   for (const track of tracks) {
     for (const [start, dur, midi, vel] of track.notes) {
       if (midi < range.lo || midi > range.hi) continue
-      const x0 = Math.max(0, xOf(Math.max(start, inSec)))
+      const x0 = Math.max(gutter, xOf(Math.max(start, inSec)))
       const x1 = Math.min(w, xOf(Math.min(start + dur, end)))
       if (x1 <= x0) continue
       const y = h - (midi - range.lo + 1) * rowH
@@ -94,5 +123,20 @@ export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, co
     ctx.fillRect(Math.max(0, Math.min(w - 1, xOf(playheadSec))), 0, 1, h)
     ctx.restore()
   }
-  return { inSec, span, width: w, height: h, xOf }
+  // Pitch names down the left edge: C only, so an octave is one label instead
+  // of twelve cramped rows.
+  if (labels) {
+    ctx.save()
+    ctx.fillStyle = typeof theme.mute === 'string' && theme.mute.trim() ? theme.mute : paint
+    ctx.font = `10px ${theme.mono || 'monospace'}`
+    ctx.textBaseline = 'middle'
+    ctx.textAlign = 'right'
+    for (let midi = range.lo; midi <= range.hi; midi++) {
+      if (((midi % 12) + 12) % 12 !== 0) continue
+      const y = h - (midi - range.lo + 0.5) * rowH
+      ctx.fillText(pitchName(midi), gutter - 4, y)
+    }
+    ctx.restore()
+  }
+  return { inSec, span, width: w, height: h, xOf, gutter }
 }

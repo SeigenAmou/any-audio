@@ -103,7 +103,7 @@ function ClipCanvas({ peaks, inSec, outSec, width, height, color }) {
  * can draw the notes instead of leaving a person to guess the melody from the
  * waveform. A recording has no score and keeps its waveform.
  */
-function RollCanvas({ score, inSec, outSec, width, height, color, playheadSec = null }) {
+function RollCanvas({ score, inSec, outSec, width, height, color, playheadSec = null, labels = false }) {
   const ref = useRef(null)
   useEffect(() => {
     const canvas = ref.current
@@ -123,6 +123,8 @@ function RollCanvas({ score, inSec, outSec, width, height, color, playheadSec = 
         outSec,
         color,
         playheadSec,
+        labels,
+        bpm: score?.bpm,
         theme: rollTheme(canvas.parentElement ?? document.documentElement),
       })
     } catch (error) {
@@ -130,7 +132,7 @@ function RollCanvas({ score, inSec, outSec, width, height, color, playheadSec = 
       // clip keeps its box and the console keeps the reason.
       console.warn('the roll could not be drawn', error)
     }
-  }, [score, inSec, outSec, width, height, color, playheadSec])
+  }, [score, inSec, outSec, width, height, color, playheadSec, labels])
   return h('canvas', {
     ref,
     // The clip owns the gesture (select, drag, trim); the picture must never
@@ -199,6 +201,7 @@ function RollSheet({ item, score, onClose }) {
         outSec: item.outSec,
         width,
         height,
+        labels: true,
         color: CATEGORY_COLOR[item.category] || C.accent,
       }),
     ),
