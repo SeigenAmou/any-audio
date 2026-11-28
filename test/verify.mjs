@@ -2627,5 +2627,33 @@ await test('a chain carries twenty-four effects and a multiband split', async ()
   assert(mb.length === 2, 'multiband returns stereo')
 })
 
+await test('a provider that speaks the source protocol describes itself and renders', async () => {
+  const { describeProvider, renderSource } = await import('../src/audio/source-protocol.js')
+  const dir = await mkdtemp(join(tmpdir(), 'anyaudio-provider-'))
+  try {
+    const out = join(dir, 'tone.wav')
+    const spec = { command: process.execPath, args: [resolve('test/fixtures/tone-provider.mjs')] }
+    const described = await describeProvider(spec)
+    assert(described.provider.name === 'tone', 'provider name')
+    assert(described.sources.length === 1, 'one source')
+    assert(described.sources[0].id === 'tone.sine', 'source id')
+    assert(described.sources[0].kinds[0] === 'instrument', 'source kind')
+    const rendered = await renderSource(spec, {
+      source: 'tone.sine',
+      durationSec: 0.5,
+      notes: [{ start: 0, dur: 0.5, pitch: 69 }],
+      out,
+    })
+    assert(rendered.audio === out, 'rendered path')
+    const wav = parseWav(await readFile(out))
+    assert(wav.sampleRate === 48000, 'sample rate')
+    assert(wav.channels[0].length === 24000, 'frames')
+    const peak = peakOf(wav.channels)
+    assert(peak > 0.2 && peak <= 0.26, `peak ${peak}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)
