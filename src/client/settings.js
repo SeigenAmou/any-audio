@@ -1472,12 +1472,59 @@ function OrchestrationCard({ notify }) {
   ])
 }
 
+function StyleTab({ notify }) {
+  const [cards, setCards] = useState([])
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api('/styles')
+      setCards(data.cards ?? [])
+    } catch (error) {
+      notify(error.message, 'error')
+    }
+  }, [notify])
+
+  useEffect(() => { void load() }, [load])
+
+  const drop = async (card) => {
+    if (!window.confirm(t('删除风格卡「{0}」？', card.name || card.id))) return
+    setBusy(true)
+    try {
+      await api('/styles/remove', { method: 'POST', body: { id: card.id } })
+      await load()
+      notify(t('已删除'))
+    } catch (error) {
+      notify(error.message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return [
+    h(Card, {
+      title: t('风格卡'),
+      desc: t('量过的写法留在架子上：下一首先读它，再动笔。让 Agent 用 anyaudio_style 学一首已经写好的曲子。'),
+    }, [
+      cards.length
+        ? h('div', { style: S.list }, cards.map(card => h('div', { style: S.row, key: card.id }, [
+            h('span', { style: S.mono }, card.id),
+            h('span', { style: S.desc }, card.name ?? ''),
+            h('span', { style: S.desc }, [card.bpm ? `${card.bpm} BPM` : null, card.summary].filter(Boolean).join(' · ')),
+            h('span', { style: { flex: 1 } }),
+            h(Btn, { disabled: busy, onClick: () => void drop(card) }, t('删除')),
+          ])))
+        : h('div', { style: S.desc }, t('还没有风格卡。Agent 学完一首曲子之后，这里会列出它量到的速度、律动、织体和音程分布。')),
+    ]),
+    h(OrchestrationCard, { notify }),
+  ]
+}
+
 function InstrumentsTab({ state, reload, notify }) {
   return [
     h(VstDirsCard, { state, reload, notify }),
     h(PluginWorkbench, { notify }),
     h(ExternalRigsCard, { state, reload, notify }),
-    h(OrchestrationCard, { notify }),
   ]
 }
 
@@ -2341,6 +2388,7 @@ function Page() {
     { id: 'tts', label: t('配音'), render: () => h(TtsTab, { state, reload, notify }) },
     { id: 'singing', label: t('唱歌'), render: () => h(SingingTab, { state, reload, notify }) },
     { id: 'mix', label: t('混音'), render: () => h(MixTab, { state, reload, notify }) },
+    { id: 'styles', label: t('风格'), render: () => h(StyleTab, { notify }) },
     { id: 'advanced', label: t('高级'), render: () => h(AdvancedTab, { state, reload, notify }) },
     { id: 'settings', label: t('设置'), render: () => h(SettingsTab, { state, reload, notify }) },
   ]), [state, reload, notify])

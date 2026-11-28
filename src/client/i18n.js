@@ -658,6 +658,12 @@ export const EN = {
   '已保存，重启 DSH 后生效': 'Saved; takes effect after DSH restarts',
   '当前生效：{0}': 'Active: {0}',
   '重启 DSH 后切换': 'switches after a DSH restart',
+  '风格': 'Styles',
+  '风格卡': 'Style cards',
+  '量过的写法留在架子上：下一首先读它，再动笔。让 Agent 用 anyaudio_style 学一首已经写好的曲子。': 'A measured way of writing stays on the shelf: read it before starting the next piece. Ask the agent to learn a finished piece with anyaudio_style.',
+  '还没有风格卡。Agent 学完一首曲子之后，这里会列出它量到的速度、律动、织体和音程分布。': 'No style cards yet. Once the agent learns a finished piece, the tempo, groove, texture and interval mix it measured are listed here.',
+  '删除风格卡「{0}」？': 'Delete the style card "{0}"?',
+
   '导出峰值 {0} dBFS': 'Export peak {0} dBFS',
   '导出峰值': 'Export peak',
   '首次导出把混音推到多高（-24 到 0 dBFS）。归一化之后这个值不再生效：混音电平以第一次导出为准。': 'How hard the first export pushes the mix (-24 to 0 dBFS). After normalising this no longer applies — the mix level is set by that first export.',

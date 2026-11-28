@@ -29,6 +29,7 @@ import {
 } from '../audio/singing-install.js'
 import { gpuStatus, installGpuRuntime } from '../audio/singing-gpu.js'
 import { encodeWav, peakOf, rmsOf, toDb } from '../audio/wav.js'
+import { listStyleCards, removeStyleCard } from '../tools/style.js'
 import { mergedCatalog, timbresFromPrograms } from '../audio/vst3-catalog.js'
 import { runVst3Install, vst3Root, vst3Status } from '../audio/vst3-install.js'
 import { recognizeVst3 } from '../audio/vst3-known.js'
@@ -1296,6 +1297,9 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
         if (!table) return json(res, 404, { ok: false, error: 'no orchestration table with that name' })
         return json(res, 200, { ok: true, table })
       }
+      if (method === 'GET' && path === `${PREFIX}/styles`) {
+        return json(res, 200, { ok: true, cards: await listStyleCards() })
+      }
     if (method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
 
     let body
@@ -1308,6 +1312,13 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       if (path === `${PREFIX}/manuals/save`) {
         try {
           return json(res, 200, { ok: true, ...saveManual(body.name, body.text) })
+        } catch (error) {
+          return json(res, 400, { ok: false, error: describeError(error) })
+        }
+      }
+      if (path === `${PREFIX}/styles/remove`) {
+        try {
+          return json(res, 200, { ok: true, ...(await removeStyleCard(body.id ?? body.name ?? '')) })
         } catch (error) {
           return json(res, 400, { ok: false, error: describeError(error) })
         }

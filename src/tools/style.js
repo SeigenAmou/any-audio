@@ -211,6 +211,37 @@ export const styleToolDefinition = finalizeTool({
   },
 })
 
+/** Every card on the shelf, newest first — what the styles page lists. */
+export async function listStyleCards() {
+  const dir = styleDir()
+  const files = (await readdir(dir).catch(() => [])).filter((file) => file.endsWith(STYLE_EXT)).sort()
+  const cards = []
+  for (const file of files) {
+    try {
+      const card = JSON.parse(await readFile(join(dir, file), 'utf8'))
+      cards.push({
+        id: card.id ?? file.replace(STYLE_EXT, ''),
+        name: card.name ?? '',
+        summary: card.summary ?? '',
+        bpm: card.clock?.bpm ?? null,
+        createdAt: card.createdAt ?? null,
+        learnedFrom: card.learnedFrom ?? null,
+      })
+    } catch {
+      // A broken file does not hide the rest of the shelf.
+    }
+  }
+  return cards.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+}
+
+/** Remove one card and its page; returns what was removed. */
+export async function removeStyleCard(id) {
+  const card = await loadCard(id)
+  await rm(join(styleDir(), `${card.id}${STYLE_EXT}`), { force: true })
+  await rm(join(styleDir(), `${card.id}${STYLE_MD_EXT}`), { force: true })
+  return { id: card.id, name: card.name }
+}
+
 export function registerStyleTool(ctx) {
   ctx.tools.register(styleToolDefinition)
 }
