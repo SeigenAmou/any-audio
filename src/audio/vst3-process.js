@@ -67,12 +67,28 @@ function envPath(name) {
  * The first three are what a person who installed the plugin has; the venv is
  * the fallback that keeps a checkout working without an install step.
  */
+/**
+ * A stock Python is enough to run the worker when pedalboard is installed — the
+ * worker says so plainly when it is not. Without this the desktop render fell
+ * back to a repo-local .venv that does not exist on a user's machine.
+ */
+const STOCK_PYTHON_CANDIDATES = [
+  'C:\\Program Files\\Python312\\python.exe',
+  'C:\\Program Files\\Python311\\python.exe',
+  'C:\\Program Files\\Python310\\python.exe',
+  'C:\\Program Files (x86)\\Python312\\python.exe',
+]
+
 export function resolveVst3Python(options = {}) {
   const explicit = options.python ?? envPath('ANYAUDIO_VST3_PYTHON')
   if (explicit) return explicit
   const installed = vst3RuntimeExe(vst3Root())
   if (existsSync(installed)) return installed
-  return REPO_VENV_PYTHON
+  if (existsSync(REPO_VENV_PYTHON)) return REPO_VENV_PYTHON
+  for (const candidate of STOCK_PYTHON_CANDIDATES) {
+    if (existsSync(candidate)) return candidate
+  }
+  return process.platform === 'win32' ? 'python.exe' : 'python'
 }
 
 export class Vst3ProcessError extends Error {
