@@ -47,6 +47,7 @@ export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, co
   const w = Math.max(1, width)
   const h = Math.max(1, height)
   ctx.clearRect(0, 0, w, h)
+  const paint = typeof color === 'string' && color.trim() ? color : theme.fg
   const tracks = Array.isArray(score?.tracks) ? score.tracks : []
   const end = Number.isFinite(outSec) ? outSec : (Number.isFinite(score?.durationSec) ? score.durationSec : 0)
   const span = Math.max(0.001, end - inSec)
@@ -62,14 +63,14 @@ export function drawRollStrip(ctx, { score, width, height, inSec = 0, outSec, co
   for (let midi = range.lo; midi <= range.hi; midi++) {
     const pc = ((midi % 12) + 12) % 12
     if (![1, 3, 6, 8, 10].includes(pc)) continue
-    ctx.fillStyle = theme.line
+    ctx.fillStyle = typeof theme.line === 'string' && theme.line.trim() ? theme.line : theme.fg
     ctx.globalAlpha = 0.18
     ctx.fillRect(0, h - (midi - range.lo + 1) * rowH, w, rowH)
   }
   ctx.restore()
 
   ctx.save()
-  ctx.fillStyle = color
+  ctx.fillStyle = paint
   for (const track of tracks) {
     for (const [start, dur, midi, vel] of track.notes) {
       if (midi < range.lo || midi > range.hi) continue

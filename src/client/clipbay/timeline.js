@@ -89,7 +89,10 @@ function ClipCanvas({ peaks, inSec, outSec, width, height, color }) {
   }, [peaks, inSec, outSec, width, height, color])
   return h('canvas', {
     ref,
-    style: { position: 'absolute', left: 0, top: 0, width, height, display: 'block' },
+    // The clip owns the gesture (select, drag, trim); the picture must never
+    // intercept it. Without this a canvas in the clip eats the pointer and the
+    // clip stops reacting.
+    style: { position: 'absolute', left: 0, top: 0, width, height, display: 'block', pointerEvents: 'none' },
   })
 }
 
@@ -111,19 +114,28 @@ function RollCanvas({ score, inSec, outSec, width, height, color }) {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-    drawRollStrip(ctx, {
-      score,
-      width,
-      height,
-      inSec,
-      outSec,
-      color,
-      theme: rollTheme(canvas.parentElement ?? document.documentElement),
-    })
+    try {
+      drawRollStrip(ctx, {
+        score,
+        width,
+        height,
+        inSec,
+        outSec,
+        color,
+        theme: rollTheme(canvas.parentElement ?? document.documentElement),
+      })
+    } catch (error) {
+      // A roll that cannot be drawn must not take the timeline down with it: the
+      // clip keeps its box and the console keeps the reason.
+      console.warn('the roll could not be drawn', error)
+    }
   }, [score, inSec, outSec, width, height, color])
   return h('canvas', {
     ref,
-    style: { position: 'absolute', left: 0, top: 0, width, height, display: 'block' },
+    // The clip owns the gesture (select, drag, trim); the picture must never
+    // intercept it. Without this a canvas in the clip eats the pointer and the
+    // clip stops reacting.
+    style: { position: 'absolute', left: 0, top: 0, width, height, display: 'block', pointerEvents: 'none' },
   })
 }
 
