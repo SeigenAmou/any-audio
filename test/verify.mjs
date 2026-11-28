@@ -9,6 +9,7 @@ import { buildTrackMidi, exportProjectMidi } from '../src/audio/midi-export.js'
 import { selectSources, vst3NoteEvents } from '../src/tools/music.js'
 import { encodeWav, parseWav, peakOf, rmsOf, toDb } from '../src/audio/wav.js'
 import { applyFxChain, integratedLoudness, resolveChain } from '../src/audio/fx.js'
+import { validateFxChain } from '../src/project/schema.js'
 import { synthesizeSfx } from '../src/audio/sfx.js'
 import { muxVideo } from '../src/audio/mux.js'
 import { drumKeys, planFonts, planOffset, pickProgram } from '../src/audio/banks.js'
@@ -2625,6 +2626,32 @@ await test('a chain carries twenty-four effects and a multiband split', async ()
     [{ type: 'multiband', low: { thresholdDb: -40, ratio: 6 } }],
   )
   assert(mb.length === 2, 'multiband returns stereo')
+})
+
+await test('a vst2 effect takes the same chain as a vst3 one', async () => {
+  const chain = resolveChain([{ type: 'vst2', plugin: 'C:/plugins/comp.dll', mix: 0.5 }])
+  assert(chain.length === 1 && chain[0].type === 'vst2', 'the chain keeps the vst2 effect')
+  assert(chain[0].plugin === 'C:/plugins/comp.dll', 'the plugin path survives normalisation')
+  let called = 0
+  const [processed] = applyFxChain([new Float32Array([0.1, 0.2]), new Float32Array([0.1, 0.2])], 48000, chain, {
+    vst2Effect: (channels) => { called += 1; return channels },
+  })
+  assert(called === 1, 'the renderer supplied the host')
+  assert(Math.abs(processed[0] - 0.1) < 1e-6, 'the audio comes back untouched')
+  let refused = ''
+  try {
+    applyFxChain([new Float32Array([0.1])], 48000, chain)
+  } catch (error) {
+    refused = error.message
+  }
+  assert(/needs the desktop renderer/.test(refused), `a missing host is loud, got ${refused}`)
+  let bad = ''
+  try {
+    validateFxChain([{ type: 'vst2' }])
+  } catch (error) {
+    bad = error.message
+  }
+  assert(/\.dll/.test(bad), `a vst2 effect without a plugin is rejected, got ${bad}`)
 })
 
 await test('a provider that speaks the source protocol describes itself and renders', async () => {

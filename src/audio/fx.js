@@ -26,6 +26,8 @@ export const FX_TYPES = [
   // A real VST3 effect. Its sound comes from outside this file, so the
   // chain only forwards it to whoever can host the plugin — the renderer.
   'vst',
+  // A 64-bit VST2 effect: same hand-off, different host (dawdreamer).
+  'vst2',
 ]
 
 /**
@@ -78,6 +80,8 @@ export function defaultFx(type) {
       return { type: 'multiband', lowHz: 200, highHz: 4000, low: { thresholdDb: -20, ratio: 3 }, mid: { thresholdDb: -18, ratio: 2.5 }, high: { thresholdDb: -24, ratio: 4 } }
     case 'vst':
       return { type: 'vst', plugin: '', mix: 1 }
+    case 'vst2':
+      return { type: 'vst2', plugin: '', mix: 1 }
     default:
       throw new Error(`unknown effect type "${type}"; use ${FX_TYPES.join(', ')}`)
   }
@@ -176,6 +180,12 @@ export function resolveFx(fx) {
     case 'vst':
       return {
         type: 'vst',
+        plugin: typeof fx?.plugin === 'string' ? fx.plugin.trim() : '',
+        mix: clamp(num(fx?.mix, 1), 0, 1),
+      }
+    case 'vst2':
+      return {
+        type: 'vst2',
         plugin: typeof fx?.plugin === 'string' ? fx.plugin.trim() : '',
         mix: clamp(num(fx?.mix, 1), 0, 1),
       }
@@ -826,6 +836,13 @@ export function applyFxChain(channels, sampleRate, chain, context = {}) {
           throw new Error('a vst effect needs the desktop renderer (context.vstEffect)')
         }
         out = context.vstEffect(out, sampleRate, fx)
+        break
+      case 'vst2':
+        // Same rule as the VST3 branch: the host lives in the renderer.
+        if (typeof context.vst2Effect !== 'function') {
+          throw new Error('a vst2 effect needs the desktop renderer (context.vst2Effect)')
+        }
+        out = context.vst2Effect(out, sampleRate, fx)
         break
       default: break
     }

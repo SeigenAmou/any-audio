@@ -43,6 +43,55 @@ def write_wav(path, array, sample_rate):
         handle.writeframes(interleaved)
 
 
+def wav_frames(path):
+    """How many frames a wav file holds; 0 when it cannot be read."""
+    try:
+        with wave.open(path, "rb") as handle:
+            return handle.getnframes()
+    except Exception:
+        return 0
+
+
+def handle_process(engine, processor, request, sample_rate):
+    """Push a wav file through an effect plugin.
+
+    dawdreamer is a graph renderer, not a stream driver: the file becomes the
+    graph's source node and the plugin sits behind it, so `engine.render`
+    hands the plugin real audio frames in order. An instrument placed here
+    would emit nothing (it wants notes, not samples), which is why the caller
+    has to name an effect.
+    """
+    import numpy as np
+
+    source = request.get("in")
+    out = request.get("out")
+    if not source or not out:
+        return {"ok": False, "kind": "param", "error": "in and out are required for process"}
+
+    duration = float(request.get("durationSec") or 0)
+    if duration <= 0:
+        frames = wav_frames(source)
+        duration = (frames / float(sample_rate)) if frames else 4.0
+
+    reader = engine.make_audio_file_processor("in", source)
+    engine.load_graph([(reader, [processor])])
+    engine.render(duration)
+    audio = np.asarray(engine.get_audio(), dtype="float32")
+    if audio.ndim == 1:
+        audio = audio.reshape(1, -1)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    rms = float(np.sqrt(np.mean(np.square(audio, dtype="float64")))) if audio.size else 0.0
+    write_wav(out, audio, sample_rate)
+    return {
+        "ok": True,
+        "peak": round(peak, 6),
+        "rms": round(rms, 6),
+        "frames": int(audio.shape[1]),
+        "channels": int(audio.shape[0]),
+        "durationSec": round(audio.shape[1] / float(sample_rate), 3),
+    }
+
+
 def describe(processor):
     entries = []
     try:
@@ -112,6 +161,16 @@ def main():
                 except Exception:
                     pass
             emit({"ok": True, "name": name, "parameters": describe(processor)})
+            continue
+
+        if op == "process":
+            try:
+                result = handle_process(engine, processor, request, sample_rate)
+            except Exception as error:
+                emit({"ok": False, "kind": "process", "error": str(error)[:400]})
+                continue
+            result.setdefault("warnings", [])
+            emit(result)
             continue
 
         if op == "patch":
