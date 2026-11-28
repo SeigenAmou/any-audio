@@ -124,7 +124,10 @@ export async function scoreFromMidiPath(value, workspaceRoot, { bars = null, pad
   }
   const parsed = parseMidiFile(buffer)
   const score = scoreFromMidi(parsed, { title: basename(path, extname(path)) })
-  return bars === null || bars === undefined ? score : sliceScoreByBars(score, parsed, { bars, pad, beatsPerBar })
+  const sliced = bars === null || bars === undefined ? score : sliceScoreByBars(score, parsed, { bars, pad, beatsPerBar })
+  // The score clock is seconds, so the file's own tempo is already baked in.
+  // Keep the number so a caller can be told what it was.
+  return { ...sliced, midiBpm: parsed.bpm }
 }
 
 function describeTracks(tracks) {
@@ -620,6 +623,9 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
         beatsPerBar: args.beatsPerBar,
       })
       : await readJsonParam(args.score, 'score', { workspaceRoot })
+    if (args.midiFile !== undefined && rawScore.midiBpm && rawScore.midiBpm !== 120) {
+      warnings.push(`the .mid is at ${rawScore.midiBpm} BPM and is played at its own tempo, not 120`)
+    }
     // A track may point at a saved patch instead of repeating a plugin path and
     // two hundred parameter values. Resolution is async, so it happens here and
     // not inside compileScore.

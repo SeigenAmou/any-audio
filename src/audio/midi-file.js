@@ -295,7 +295,11 @@ function secondsAt(segments, ppq) {
   for (const segment of segments) {
     if (segment.tick <= lastTick) {
       // Same tick (already de-duplicated) or a tempo at 0: replace the mark.
-      if (segment.tick === lastTick && marks.length > 1) marks[marks.length - 1].usPerQuarter = segment.usPerQuarter
+      // The mark at tick 0 is the one every later tick is measured from, so a
+      // file whose only tempo sits at tick 0 must update that mark too —
+      // otherwise the whole file is read at 120 bpm while its length follows
+      // the real tempo, and every note lands late.
+      if (segment.tick === lastTick) marks[marks.length - 1].usPerQuarter = segment.usPerQuarter
       usPerQuarter = segment.usPerQuarter
       continue
     }
