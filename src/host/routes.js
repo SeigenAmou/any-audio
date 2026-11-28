@@ -29,7 +29,7 @@ import {
 } from '../audio/singing-install.js'
 import { gpuStatus, installGpuRuntime } from '../audio/singing-gpu.js'
 import { encodeWav, peakOf, rmsOf, toDb } from '../audio/wav.js'
-import { listStyleCards, removeStyleCard } from '../tools/style.js'
+import { learnStyleCard, listStyleCards, removeStyleCard } from '../tools/style.js'
 import { mergedCatalog, timbresFromPrograms } from '../audio/vst3-catalog.js'
 import { runVst3Install, vst3Root, vst3Status } from '../audio/vst3-install.js'
 import { recognizeVst3 } from '../audio/vst3-known.js'
@@ -1312,6 +1312,26 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       if (path === `${PREFIX}/manuals/save`) {
         try {
           return json(res, 200, { ok: true, ...saveManual(body.name, body.text) })
+        } catch (error) {
+          return json(res, 400, { ok: false, error: describeError(error) })
+        }
+      }
+      if (path === `${PREFIX}/styles/learn`) {
+        try {
+          return json(res, 200, {
+            ok: true,
+            ...(await learnStyleCard(
+              {
+                file: body.file,
+                score: body.score,
+                name: body.name,
+                bpm: body.bpm,
+                meter: body.meter,
+                save: body.save,
+              },
+              body.workspaceRoot ?? process.cwd(),
+            )),
+          })
         } catch (error) {
           return json(res, 400, { ok: false, error: describeError(error) })
         }

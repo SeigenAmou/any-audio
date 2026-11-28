@@ -663,6 +663,13 @@ export const EN = {
   '量过的写法留在架子上：下一首先读它，再动笔。让 Agent 用 anyaudio_style 学一首已经写好的曲子。': 'A measured way of writing stays on the shelf: read it before starting the next piece. Ask the agent to learn a finished piece with anyaudio_style.',
   '还没有风格卡。Agent 学完一首曲子之后，这里会列出它量到的速度、律动、织体和音程分布。': 'No style cards yet. Once the agent learns a finished piece, the tempo, groove, texture and interval mix it measured are listed here.',
   '删除风格卡「{0}」？': 'Delete the style card "{0}"?',
+  '从 MIDI 学一首': 'Learn from a MIDI file',
+  '给一个 .mid 文件路径，量出它的速度、律动、织体与音程分布，存成一张新的风格卡。': 'Point at a .mid and measure its tempo, groove, texture and interval mix into a new style card.',
+  'MIDI 文件路径，如 D:\\midi\\verse.mid': 'Path to a .mid, e.g. D:\\midi\\verse.mid',
+  '卡片名字（可选）': 'Card name (optional)',
+  '学这一首': 'Learn this one',
+  '正在量…': 'Measuring…',
+  '已从 {0} 学到「{1}」': 'Learned "{1}" from {0}',
 
   '导出峰值 {0} dBFS': 'Export peak {0} dBFS',
   '导出峰值': 'Export peak',

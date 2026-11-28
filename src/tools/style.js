@@ -162,54 +162,62 @@ export const styleToolDefinition = finalizeTool({
 
     if (action !== 'learn') throw new Error(`unknown action "${action}"; use learn, list, show or remove`)
 
-    // Two ways in, one measurement: a score the agent wrote, or a .mid it found.
-    let score
-    let learnedFrom
-    if (typeof args.file === 'string' && args.file.trim()) {
-      const path = args.file.trim()
-      const buffer = await readFile(path)
-      const parsed = parseMidiFile(buffer)
-      score = scoreFromMidi(parsed)
-      learnedFrom = { kind: 'midi', title: score.title, file: path }
-    } else if (args.score !== undefined && args.score !== null) {
-      score = await learnFromScore(args, workspaceRoot)
-      learnedFrom = { kind: 'score', title: score.title ?? null }
-    } else {
-      throw new Error('pass "score" (or its path) or "file" (a .mid) to learn from')
-    }
-
-    const compiled = compileScore(score, { sampleRate: 48000 })
-    const bpm = Number.isFinite(Number(args.bpm)) ? Number(args.bpm) : 120
-    const card = analyzeStyle(compiled, {
-      name: args.name ?? score.title ?? 'untitled',
-      bpm,
-      meter: typeof args.meter === 'string' ? args.meter : '4/4',
-      learnedFrom,
-    })
-
-    const save = args.save !== false
-    if (!save) {
-      return { ok: true, action, id: null, name: card.name, summary: card.summary, advice: card.advice, card, markdown: describeCard(card) }
-    }
-
-    await mkdir(dir, { recursive: true })
-    const id = await uniqueId(dir, args.id ?? args.name ?? card.name)
-    card.id = id
-    card.schema = STYLE_SCHEMA
-    await writeFile(join(dir, `${id}${STYLE_EXT}`), `${JSON.stringify(card, null, 2)}\n`)
-    await writeFile(join(dir, `${id}${STYLE_MD_EXT}`), `${describeCard(card)}\n`)
-    return {
-      ok: true,
-      action,
-      id,
-      name: card.name,
-      summary: card.summary,
-      advice: card.advice,
-      card,
-      saved: join(dir, `${id}${STYLE_EXT}`),
-    }
+    return learnStyleCard(args, workspaceRoot)
   },
 })
+
+/** Measure a score or a .mid and save the card — the styles page calls this too. */
+export async function learnStyleCard(input = {}, workspaceRoot = process.cwd()) {
+  const args = input
+  const dir = styleDir()
+
+  // Two ways in, one measurement: a score the agent wrote, or a .mid it found.
+  let score
+  let learnedFrom
+  if (typeof args.file === 'string' && args.file.trim()) {
+    const path = args.file.trim()
+    const buffer = await readFile(path)
+    const parsed = parseMidiFile(buffer)
+    score = scoreFromMidi(parsed)
+    learnedFrom = { kind: 'midi', title: score.title, file: path }
+  } else if (args.score !== undefined && args.score !== null) {
+    score = await learnFromScore(args, workspaceRoot)
+    learnedFrom = { kind: 'score', title: score.title ?? null }
+  } else {
+    throw new Error('pass "score" (or its path) or "file" (a .mid) to learn from')
+  }
+
+  const compiled = compileScore(score, { sampleRate: 48000 })
+  const bpm = Number.isFinite(Number(args.bpm)) ? Number(args.bpm) : 120
+  const card = analyzeStyle(compiled, {
+    name: args.name ?? score.title ?? 'untitled',
+    bpm,
+    meter: typeof args.meter === 'string' ? args.meter : '4/4',
+    learnedFrom,
+  })
+
+  const save = args.save !== false
+  if (!save) {
+    return { ok: true, action: 'learn', id: null, name: card.name, summary: card.summary, advice: card.advice, card, markdown: describeCard(card) }
+  }
+
+  await mkdir(dir, { recursive: true })
+  const id = await uniqueId(dir, args.id ?? args.name ?? card.name)
+  card.id = id
+  card.schema = STYLE_SCHEMA
+  await writeFile(join(dir, `${id}${STYLE_EXT}`), `${JSON.stringify(card, null, 2)}\n`)
+  await writeFile(join(dir, `${id}${STYLE_MD_EXT}`), `${describeCard(card)}\n`)
+  return {
+    ok: true,
+    action: 'learn',
+    id,
+    name: card.name,
+    summary: card.summary,
+    advice: card.advice,
+    card,
+    saved: join(dir, `${id}${STYLE_EXT}`),
+  }
+}
 
 /** Every card on the shelf, newest first — what the styles page lists. */
 export async function listStyleCards() {

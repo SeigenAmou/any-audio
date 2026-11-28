@@ -1475,6 +1475,9 @@ function OrchestrationCard({ notify }) {
 function StyleTab({ notify }) {
   const [cards, setCards] = useState([])
   const [busy, setBusy] = useState(false)
+  const [midiPath, setMidiPath] = useState('')
+  const [learnName, setLearnName] = useState('')
+  const [learning, setLearning] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -1501,7 +1504,36 @@ function StyleTab({ notify }) {
     }
   }
 
+  const learn = async () => {
+    const file = midiPath.trim()
+    if (!file) return
+    setLearning(true)
+    try {
+      const data = await api('/styles/learn', { method: 'POST', body: { file, name: learnName.trim() || undefined } })
+      notify(t('已从 {0} 学到「{1}」', file, data.name ?? ''))
+      setMidiPath('')
+      setLearnName('')
+      await load()
+    } catch (error) {
+      notify(error.message, 'error')
+    } finally {
+      setLearning(false)
+    }
+  }
+
   return [
+    h(Card, {
+      title: t('从 MIDI 学一首'),
+      desc: t('给一个 .mid 文件路径，量出它的速度、律动、织体与音程分布，存成一张新的风格卡。'),
+    }, [
+      h('div', { style: S.row }, [
+        h(TextInput, { value: midiPath, placeholder: t('MIDI 文件路径，如 D:\\midi\\verse.mid'), onChange: setMidiPath }),
+      ]),
+      h('div', { style: S.row }, [
+        h(TextInput, { value: learnName, placeholder: t('卡片名字（可选）'), onChange: setLearnName }),
+        h(Btn, { disabled: learning || !midiPath.trim(), onClick: () => void learn() }, learning ? t('正在量…') : t('学这一首')),
+      ]),
+    ]),
     h(Card, {
       title: t('风格卡'),
       desc: t('量过的写法留在架子上：下一首先读它，再动笔。让 Agent 用 anyaudio_style 学一首已经写好的曲子。'),
