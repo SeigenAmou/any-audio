@@ -17,7 +17,9 @@ import { h, S, Btn, C, Slider, useSurface } from '../ui.js'
 import { t } from '../i18n.js'
 import { itemLengthSec, contentEndSec } from './serialize.js'
 import { drawClipWaveform } from './waveform.js'
+import { drawRollStrip, rollTheme } from './roll.js'
 import { usePeaks } from './peaks.js'
+import { useScores } from './scores.js'
 import { itemLength, itemEnd } from './edit.js'
 
 // One row height for every track, selected or not. An "active" row used to be
@@ -91,6 +93,40 @@ function ClipCanvas({ peaks, inSec, outSec, width, height, color }) {
   })
 }
 
+/**
+ * The clip's own roll: note rectangles over the material window it shows.
+ *
+ * A clip made by anyaudio_music carries the score it came from, so the timeline
+ * can draw the notes instead of leaving a person to guess the melody from the
+ * waveform. A recording has no score and keeps its waveform.
+ */
+function RollCanvas({ score, inSec, outSec, width, height, color }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const canvas = ref.current
+    if (!canvas) return
+    const ratio = Math.min(2, Math.max(1, globalThis.devicePixelRatio || 1))
+    canvas.width = Math.max(1, Math.round(width * ratio))
+    canvas.height = Math.max(1, Math.round(height * ratio))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+    drawRollStrip(ctx, {
+      score,
+      width,
+      height,
+      inSec,
+      outSec,
+      color,
+      theme: rollTheme(canvas.parentElement ?? document.documentElement),
+    })
+  }, [score, inSec, outSec, width, height, color])
+  return h('canvas', {
+    ref,
+    style: { position: 'absolute', left: 0, top: 0, width, height, display: 'block' },
+  })
+}
+
 function Ruler({ scale, durationSec, onSeek }) {
   const step = rulerStep(scale)
   const marks = []
@@ -112,7 +148,7 @@ function Ruler({ scale, durationSec, onSeek }) {
   }, marks)
 }
 
-function Clip({ item, track, peaks, scale, height, selected, preview, audible = true, onPointerDown, onSelect }) {
+function Clip({ item, track, peaks, score, scale, height, selected, preview, audible = true, onPointerDown, onSelect }) {
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
@@ -148,7 +184,9 @@ function Clip({ item, track, peaks, scale, height, selected, preview, audible = 
       touchAction: 'none',
     },
   },
-    h(ClipCanvas, { peaks, inSec: item.inSec, outSec: item.outSec, width, height: height - 4, color }),
+    score
+      ? h(RollCanvas, { score, inSec: item.inSec, outSec: item.outSec, width, height: height - 4, color })
+      : h(ClipCanvas, { peaks, inSec: item.inSec, outSec: item.outSec, width, height: height - 4, color }),
     fadeIn > 0
       ? h('div', { style: { position: 'absolute', left: 0, top: 0, width: fadeIn, height: '100%', background: 'linear-gradient(to right, rgba(0,0,0,0.55), transparent)' } })
       : null,
@@ -294,7 +332,7 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
   )
 }
 
-function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, range, onRangeStart }) {
   const height = TRACK_HEIGHT
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
@@ -307,6 +345,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, 
         item,
         track,
         peaks: peaksById.get(item.material),
+        score: scoresById ? scoresById.get(item.material) : null,
         scale,
         height,
         audible,
@@ -347,6 +386,8 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
+  // Materials made from a score can be drawn as notes; the rest keep their wave.
+  const scoresById = useScores(root, projectId, materials)
   // Measured level per material, so a track head can show how loud its group is
   // without reading every clip (improvement plan 03, I-38).
   const levelByMaterial = new Map(
@@ -682,6 +723,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             key: track.id,
             track,
             peaksById,
+            scoresById,
             scale,
             headWidth,
             audible: audibleByTrack.get(track.id) !== false,

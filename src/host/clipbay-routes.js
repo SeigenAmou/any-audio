@@ -22,12 +22,14 @@
  * `root` is not trusted: it must be one of the workspaces DSH has registered,
  * which is what keeps a crafted request from reading any folder on the disk.
  */
+import { readFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { ProjectPathError, MATERIALS_DIR, projectDir, projectFile, resolveInside } from '../project/paths.js'
 import { MaterialError, deleteMaterial, findMaterial, materialPath } from '../project/materials.js'
 import { ProjectSchemaError } from '../project/schema.js'
 import { exportProject } from '../project/render.js'
 import { exportProjectMidi } from '../audio/midi-export.js'
+import { parsePitch } from '../audio/score.js'
 import { deleteDraft, listProjects, projectExists, readDraft, readMaterialIndex, readProject, saveProject, writeDraft } from '../project/store.js'
 import { outputDir } from '../tools/shared.js'
 import { describeError, json, readJsonBody, serveFile } from './http.js'
@@ -177,6 +179,43 @@ function startRenderJob({ workspaceRoot, project, format, outputPath, normalize 
   return job
 }
 
+/**
+ * Reduce a frozen score to what a roll needs: tempo, metre and note rectangles.
+ *
+ * Pitch may be a MIDI number or a name ("A4", "Bb2"); both arrive on the same
+ * axis, so the drawing code never parses anything.
+ */
+function describeScore(raw) {
+  const tempo = Array.isArray(raw?.tempo) && raw.tempo.length > 0 ? raw.tempo[0] : null
+  const bpm = Number(tempo?.bpm ?? raw?.bpm ?? 120)
+  const meterRaw = tempo?.meter ?? raw?.meter
+  const meter = Array.isArray(meterRaw) && meterRaw.length === 2
+    ? [Math.max(1, Number(meterRaw[0]) || 4), Math.max(1, Number(meterRaw[1]) || 4)]
+    : [4, 4]
+  const tracks = []
+  for (const track of Array.isArray(raw?.tracks) ? raw.tracks : []) {
+    const notes = []
+    for (const note of Array.isArray(track?.notes) ? track.notes : []) {
+      const start = Number(Array.isArray(note) ? note[0] : note?.start)
+      const dur = Number(Array.isArray(note) ? note[1] : note?.dur)
+      const pitch = Array.isArray(note) ? note[2] : (note?.pitch ?? note?.midi)
+      const vel = Number(Array.isArray(note) ? note[3] : note?.velocity)
+      if (!Number.isFinite(start) || !Number.isFinite(dur) || !(dur > 0)) continue
+      let midi
+      try {
+        midi = parsePitch(pitch)
+      } catch {
+        continue
+      }
+      notes.push([start, dur, midi, Number.isFinite(vel) && vel > 0 ? Math.min(127, vel) : 100])
+    }
+    if (notes.length > 0) tracks.push({ name: String(track?.name ?? ''), notes })
+  }
+  let durationSec = 0
+  for (const track of tracks) for (const [start, dur] of track.notes) durationSec = Math.max(durationSec, start + dur)
+  return { bpm: Number.isFinite(bpm) && bpm > 0 ? bpm : 120, meter, tracks, durationSec }
+}
+
 /** Translate domain errors into status codes instead of leaking a 500. */
 function statusOf(error) {
   if (error instanceof RouteError) return error.status
@@ -280,6 +319,30 @@ async function handle(req, res, { url, method, path, ctx }) {
     if (!project.video?.path) throw new RouteError(404, 'this project has no video')
     const file = resolveInside(projectDir(root, projectId), project.video.path, 'project.video.path')
     return serveFile(req, res, file, { contentType: contentTypeOf(file) })
+  }
+
+  if (path === '/clipbay/score') {
+    // A music render freezes the score it was made from next to the material
+    // (sources/<id>.score.json). The timeline draws those notes instead of
+    // guessing them back out of the waveform.
+    if (method !== 'GET') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    const materialId = String(url.searchParams.get('id') ?? '').trim()
+    if (!materialId) throw new RouteError(400, 'material id is required')
+    const index = await readMaterialIndex(root, projectId)
+    const entry = findMaterial(index, materialId)
+    if (!entry) throw new RouteError(404, `material "${materialId}" is not in project "${projectId}"`)
+    const snapshot = entry.source && typeof entry.source.snapshot === 'string' ? entry.source.snapshot : ''
+    if (!snapshot) throw new RouteError(404, 'this material was not rendered from a score')
+    const file = resolveInside(projectDir(root, projectId), snapshot, 'material.source.snapshot')
+    let raw
+    try {
+      raw = JSON.parse(await readFile(file, 'utf8'))
+    } catch {
+      throw new RouteError(404, 'the score this material came from is missing')
+    }
+    return json(res, 200, { ok: true, score: describeScore(raw) })
   }
 
   if (path === '/clipbay/peaks') {
