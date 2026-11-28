@@ -584,6 +584,15 @@ async function runRender(workspaceRoot, args, exec) {
   // that makes it stale, and the mix can then clip — say so instead of leaving
   // the caller to notice a peak above 0 on its own.
   const clipping = Number(result.peakDb) > 0
+  // A loudness effect lifts the whole mix; without a limiter behind it the
+  // export clips. Telling the caller the frozen gain is stale would be the
+  // wrong story, so name the actual cause when the chain has one.
+  const chain = Array.isArray(project.masterFx) ? project.masterFx : []
+  const lifted = chain.some((fx) => fx && fx.type === 'loudness')
+  const caught = chain.some((fx) => fx && fx.type === 'limiter')
+  const clipAdvice = lifted && !caught
+    ? 'the bus loudness effect raised the level and nothing catches the peaks; add a limiter at the end of the chain ({"type":"limiter","ceilingDb":-0.5}) or lower its targetLufs'
+    : 'the normalization gain was measured on an earlier mix and is stale after the clip gains changed; lower the master fader (target:"project", field:"masterFaderDb") or the clip gains'
   return {
     ok: true,
     mode: 'render',
@@ -595,7 +604,7 @@ async function runRender(workspaceRoot, args, exec) {
     rmsDb: result.rmsDb,
     clipping,
     warning: clipping
-      ? `peak ${Number(result.peakDb).toFixed(1)} dBFS is above 0 — the mix clips. The normalization gain was measured on an earlier mix and is stale after the clip gains changed; lower the master fader (target:"project", field:"masterFaderDb") or the clip gains, then render again.`
+      ? `peak ${Number(result.peakDb).toFixed(1)} dBFS is above 0 — the mix clips. ${clipAdvice}, then render again.`
       : null,
     trackCount: result.trackCount,
     clipCount: result.clipCount,
