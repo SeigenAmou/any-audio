@@ -18,6 +18,7 @@ import { projectDir } from '../project/paths.js'
 import { readConfig } from '../config.js'
 import { describeVst, isVst2Plugin, renderVst, renderVst2, scanVstLibrary, vstStatus } from '../audio/vst-host.js'
 import { encodeMidiFile } from '../audio/midi-file.js'
+import { hostExportPreset, openHostEditor, vstHostStatus } from '../audio/vst-gui-host.js'
 import { cleanState, findPreset, importPreset, listPresets, presetDir, removePreset, resolveScorePresets, savePreset, scanPresetFiles, writeFxpPreset } from '../audio/vst-preset.js'
 import {
   deliverCopy, deliveryPath, finalizeTool, nowStamp, readJsonParam, relativeToWorkspace,
@@ -115,7 +116,7 @@ export const vstToolDefinition = finalizeTool({
   parameters: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['scan', 'info', 'render', 'status', 'host', 'preset'], description: 'scan = list installed plugins; info = describe one plugin; render = play notes through one plugin; status = is the Python bridge ready; host = what host name a plugin sees today (a capability record, L7); preset = save/list/show/import/remove a patch.' },
+      action: { type: 'string', enum: ['scan', 'info', 'render', 'status', 'host', 'editor', 'preset'], description: 'scan = list installed plugins; info = describe one plugin; render = play notes through one plugin; status = is the Python bridge ready; host = what host name a plugin sees today (a capability record, L7); editor = open the window of the plugin itself so a person can dial it in; preset = save/list/show/import/remove a patch.' },
       plugin: { type: 'string', description: 'Full path to the .vst3 (from action "scan"). Required for info and render.' },
       notes: { type: 'array', description: 'Notes as [startSec, durSec, midi, velocity, channel?]. Seconds on the clip timeline, midi 0..127, velocity 1..127; channel defaults to 0.', items: { type: 'array', items: { type: 'number' } } },
       score: { oneOf: [{ type: 'object' }, { type: 'string' }], description: 'Alternative to notes: a score object (or .json path) whose first track with notes is played. Useful when the part was already written for anyaudio_music.' },
@@ -210,6 +211,13 @@ export const vstToolDefinition = finalizeTool({
           vst2Line,
         ].join('\n')
       }
+      if (value.action === 'editor') {
+        return [
+          `Opened the window of ${value.plugin} (pid ${value.pid})`,
+          'Dial it in, then press "Export .vstpreset" (or .fxp) in the host toolbar.',
+          'Register the file it writes with presetAction "import" — nothing reads a .fxb bank chunk back.',
+        ].join('\n')
+      }
       if (value.action === 'preset') {
         if (value.presetAction === 'scan') {
           const rows = (value.files ?? []).map((entry) => `- ${entry.name} · ${entry.vendor ? entry.vendor + ' / ' : ''}${entry.plugin} [${entry.format}]${entry.registered ? ` · already registered as "${entry.registered}"` : ''}\n    ${entry.file}`)
@@ -223,6 +231,9 @@ export const vstToolDefinition = finalizeTool({
         }
         if (value.presetAction === 'import') return `Registered patch "${value.name}" from ${value.state} → ${value.saved}`
         if (value.presetAction === 'write') {
+          if (value.via === 'vst-gui-host') {
+            return `Wrote ${value.file} through the preset host (${value.bytes} bytes, ${value.changed} parameter(s)) → patch "${value.name}"`
+          }
           const rows = (value.changed ?? []).map((entry) => `  ${entry.name} = ${entry.value}`)
           return [`Wrote a .fxp for ${value.name} (${value.count} parameter(s)) → ${value.file}`, ...rows].join('\n')
         }
@@ -272,7 +283,29 @@ export const vstToolDefinition = finalizeTool({
         action,
         vst3,
         vst2,
+        presetHost: vstHostStatus(),
         note: 'A plugin sees pedalboard or dawdreamer as its host today, never a DAW brand. Impersonating one would have to be patched into the renderer itself — recorded here so a later decision is made against measured facts.',
+      }
+    }
+
+    if (action === 'editor') {
+      const plugin = String(args.plugin ?? '').trim()
+      if (!plugin) throw new Error('editor needs "plugin": the .vst3 or 64-bit .vst2 file to open')
+      const status = vstHostStatus()
+      if (!status.installed) {
+        throw new Error(
+          'the preset host is not installed. Put VstGuiHost.exe in bin/vst-gui-host/ '
+          + 'or point ANYAUDIO_VST_HOST at it; it is the only way to open a plugin window and export a .vstpreset.',
+        )
+      }
+      const opened = openHostEditor(plugin, { presetFile: String(args.presetFile ?? '').trim() || null })
+      return {
+        ok: true,
+        action,
+        plugin,
+        pid: opened.pid,
+        note: 'The plugin window is open. Dial it in, press "Export .vstpreset" (or .fxp), then register that file with '
+          + 'presetAction "import" — a .fxb bank chunk cannot be read back here.',
       }
     }
 
@@ -301,6 +334,29 @@ export const vstToolDefinition = finalizeTool({
       if (early === 'write') {
         const plugin = String(args.plugin ?? '').trim()
         if (!plugin) throw new Error('preset write needs "plugin": the 64-bit VST2 .dll the patch is for')
+        // A host that understands the plugin's own state beats a hand-written
+        // .fxp: SD-8 keeps everything in a CcnK/FBCh chunk that only its own
+        // exporter decodes, and a synthetic FxCk is accepted and ignored.
+        const host = vstHostStatus()
+        if (host.installed) {
+          const out = String(args.presetFile ?? '').trim()
+          if (!out) throw new Error('preset write through the preset host needs "presetFile": where to write the .vstpreset or .fxp')
+          const params = args.params && typeof args.params === 'object' ? args.params : {}
+          const state = hostExportPreset(plugin, out, params)
+          const name = String(args.name ?? '').trim() || basename(out).replace(/\.[^.]+$/, '')
+          const imported = await importPreset({ name, plugin, file: out, note: args.note })
+          return {
+            ok: true,
+            action,
+            presetAction: 'write',
+            via: 'vst-gui-host',
+            name: imported.preset.name,
+            id: imported.preset.id,
+            file: out,
+            bytes: state.bytes,
+            changed: Object.keys(params).length,
+          }
+        }
         const written = await writeFxpPreset({
           name: String(args.name ?? '').trim(),
           plugin,
