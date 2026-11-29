@@ -22,7 +22,7 @@ export const EN = {
   '用音源': 'Use source',
   '插件路径': 'Plugin path',
   '预设名': 'Preset name',
-  '留空用插件当前状态': "Leave empty for the plugin's current state",
+  '留空用插件当前状态': 'Leave empty for the plugin\'s current state',
   '音源 id': 'Source id',
   '例如 acoustic grand': 'e.g. acoustic grand',
   '完全控制': 'Full control',
