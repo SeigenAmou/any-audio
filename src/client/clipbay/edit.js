@@ -294,6 +294,39 @@ export function setTrackSolo(project, { trackId, solo }) {
 }
 
 /**
+ * Voice a track by one of its three routes: a plugin, a SoundFont source, or
+ * nothing named (the renderer's own default). Setting one clears the others —
+ * a track that names both a plugin and a SoundFont would render one of them and
+ * never say which.
+ */
+export function setTrackVoice(project, { trackId, vst, source, instrument }) {
+  const next = clone(project)
+  const track = findTrack(next, trackId)
+  if (vst !== undefined) {
+    const plugin = String(vst?.plugin ?? '').trim()
+    if (!plugin) throw new EditError(t('插件路径不能为空'))
+    track.vst = { ...vst, plugin }
+    delete track.source
+    delete track.instrument
+    return { project: next, note: t('轨道「{0}」改用 {1} 发声', track.name, plugin) }
+  }
+  if (source !== undefined) {
+    const value = String(source ?? '').trim()
+    if (!value) throw new EditError(t('音源不能为空'))
+    track.source = value
+    delete track.vst
+    return { project: next, note: t('轨道「{0}」改用音源 {1}', track.name, value) }
+  }
+  if (instrument !== undefined) {
+    const value = String(instrument ?? '').trim()
+    if (value) track.instrument = value
+    else delete track.instrument
+    return { project: next, note: value ? t('轨道「{0}」音色改为 {1}', track.name, value) : t('轨道「{0}」使用默认音色', track.name) }
+  }
+  return { project: next, note: '' }
+}
+
+/**
  * Delete a track and everything on it. Its materials stay: they belong to the
  * project index, not to the track (spec §6.5).
  */

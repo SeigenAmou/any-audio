@@ -11,7 +11,8 @@
  * here is arranged to fit that budget: the fields sit two to a row, the time span
  * shares the title line, and the mute switch shares the action row.
  */
-import { h, S, Btn, NumberInput, Switch, C } from '../ui.js'
+import { useState } from 'react'
+import { h, S, Btn, NumberInput, Switch, TextInput, C } from '../ui.js'
 import { t } from '../i18n.js'
 import { itemLength } from './edit.js'
 import { clockLabel } from './timeline.js'
@@ -76,7 +77,48 @@ function cell(label, control) {
   )
 }
 
-export function ClipProperties({ selection, track, item, material, tracks, onEdit, onClear }) {
+/**
+ * What makes the notes on this track sound the way they do. The timeline tag
+ * already says "plugin · preset"; this is where a person who owns the sound
+ * changes it. It is full-control only: the three fields write to `project.json`
+ * and the next render obeys them, which is exactly the kind of edit the新手
+ * layer is meant to keep out of reach.
+ */
+function VoiceCard({ track, onEdit }) {
+  const [plugin, setPlugin] = useState(track?.vst?.plugin ?? '')
+  const [preset, setPreset] = useState(track?.vst?.preset ?? '')
+  const [source, setSource] = useState(track?.source ?? '')
+  const [instrument, setInstrument] = useState(track?.instrument ?? '')
+  if (!track) return null
+  const current = track.vst?.plugin
+    ? `${track.vst.plugin}${track.vst.preset ? ' · ' + track.vst.preset : ''}`
+    : track.source
+      ? `${track.source}${track.instrument ? ' · ' + track.instrument : ''}`
+      : t('（默认音色）')
+  return h('div', { style: { borderTop: `1px solid ${C.border}`, paddingTop: 5, display: 'flex', flexDirection: 'column', gap: 3 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
+      h('span', { style: { fontSize: 10, color: C.muted, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: current }, `${t('音色')}：${current}`),
+    ),
+    h('div', { style: { display: 'flex', gap: 3 } },
+      h(Btn, {
+        style: smallBtn,
+        title: t('这一轨由插件发声'),
+        onClick: () => onEdit({ kind: 'track-voice', vst: { plugin, preset } }),
+      }, t('用插件')),
+      h(Btn, {
+        style: smallBtn,
+        title: t('这一轨由 SoundFont 音源发声'),
+        onClick: () => onEdit({ kind: 'track-voice', source, instrument }),
+      }, t('用音源')),
+    ),
+    cell(t('插件路径'), h(TextInput, { value: plugin, placeholder: 'C:\\Plugins\\Piano.vst3', onChange: setPlugin })),
+    cell(t('预设名'), h(TextInput, { value: preset, placeholder: t('留空用插件当前状态'), onChange: setPreset })),
+    cell(t('音源 id'), h(TextInput, { value: source, placeholder: 'generaluser', onChange: setSource })),
+    cell(t('音色'), h(TextInput, { value: instrument, placeholder: t('例如 acoustic grand'), onChange: setInstrument })),
+  )
+}
+
+export function ClipProperties({ selection, track, item, material, tracks, ui, onEdit, onClear }) {
   if (!selection || !item) {
     return h('div', { style: { ...S.desc, padding: '2px 2px 0' } },
       t('选中一个片段后可以在这里改增益、声像和淡入淡出。'),
@@ -147,6 +189,7 @@ export function ClipProperties({ selection, track, item, material, tracks, onEdi
         style: { ...S.desc, fontSize: 10, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       }, track.name)
       : null,
+    ui?.fullControl ? h(VoiceCard, { track, onEdit }) : null,
     // The clip's own chain (I-07). It sits last in the column because it is the
     // longest block, and the fields a person reaches for first — gain, pan,
     // fades — have to stay where they were.

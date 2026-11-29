@@ -120,6 +120,14 @@ async function projectSummary(workspaceRoot, project) {
       category: track.category,
       muted: track.muted,
       solo: track.solo,
+      // What the timeline reads a part's notes with: a VST3/VST2 plugin, a
+      // SoundFont source, or the hardware port. The clip bay needs it to show
+      // "plugin · preset" and to offer the three pickers in full control mode.
+      ...(track.vst ? { vst: track.vst } : {}),
+      ...(track.provider ? { provider: track.provider } : {}),
+      ...(track.midi ? { midi: track.midi } : {}),
+      ...(track.source ? { source: track.source } : {}),
+      ...(track.instrument ? { instrument: track.instrument } : {}),
       clips: track.items.map((item) => ({
         id: item.id,
         material: item.material,
@@ -254,6 +262,51 @@ function applyUpdate(project, { target, trackId, clipId, field, value }) {
         const cleared = track.solo && track.muted === true
         if (cleared) track.muted = false
         return `${track.solo ? '独奏' : '取消独奏'}轨道「${track.name}」${cleared ? '（同时取消静音）' : ''}`
+      }
+      // The three ways a track can be voiced. Setting one clears the others:
+      // a track that names both a plugin and a SoundFont is ambiguous, and the
+      // renderer would silently pick one.
+      case 'vst': {
+        if (value === null || value === undefined) {
+          delete track.vst
+          return `轨道「${track.name}」改用 SoundFont`
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          throw new Error('vst takes an object like { "plugin": "C:\\Plugins\\x.vst3", "preset": "Grand" }')
+        }
+        const plugin = typeof value.plugin === 'string' ? value.plugin.trim() : ''
+        if (!plugin) throw new Error('vst.plugin must be the path of a .vst3 or .vst2 file')
+        const vst = { plugin }
+        if (typeof value.preset === 'string' && value.preset.trim()) vst.preset = value.preset.trim()
+        for (const key of ['bank', 'bankLsb', 'program', 'channel']) {
+          if (Number.isInteger(value[key])) vst[key] = value[key]
+        }
+        track.vst = vst
+        delete track.source
+        delete track.instrument
+        return `轨道「${track.name}」改由 ${plugin} 发声${vst.preset ? `（预设 ${vst.preset}）` : ''}`
+      }
+      case 'source': {
+        if (value === null || value === undefined) {
+          delete track.source
+          return `轨道「${track.name}」不再指定音源`
+        }
+        const source = typeof value === 'string' ? value.trim() : ''
+        if (!source) throw new Error('source takes a source id from anyaudio_sources action "list"')
+        track.source = source
+        delete track.vst
+        delete track.provider
+        return `轨道「${track.name}」改用音源 ${source}`
+      }
+      case 'instrument': {
+        if (value === null || value === undefined) {
+          delete track.instrument
+          return `轨道「${track.name}」使用默认音色`
+        }
+        const instrument = typeof value === 'string' ? value.trim() : ''
+        if (!instrument) throw new Error('instrument takes a GM name, a program number or a bank entry')
+        track.instrument = instrument
+        return `轨道「${track.name}」音色改为 ${instrument}`
       }
       case 'delete': {
         // Deleting a track is how a person cleans up after a re-render that

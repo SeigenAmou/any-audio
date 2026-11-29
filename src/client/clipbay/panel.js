@@ -29,7 +29,7 @@ import { buildMention, appendToDraft } from './mention.js'
 import {
   moveClip, trimClip, splitClip, deleteClip, duplicateClip,
   setClipGain, setClipPan, setClipFades, setClipMuted, assertWithinLimits,
-  renameTrack, setTrackMuted, setTrackSolo, deleteTrack,
+  renameTrack, setTrackMuted, setTrackSolo, deleteTrack, setTrackVoice,
   setClipFx, setMasterFx, setMasterFader, setExportPeak,
   EditError,
 } from './edit.js'
@@ -518,6 +518,15 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, ui = {}
           if (!track) throw new EditError(`no such track: ${trackId}`)
           result = deleteTrack(project, { trackId })
           break
+        case 'track-voice':
+          if (!track) throw new EditError(`no such track: ${trackId}`)
+          result = setTrackVoice(project, {
+            trackId,
+            vst: request.vst,
+            source: request.source,
+            instrument: request.instrument,
+          })
+          break
         case 'master-fx':
           result = setMasterFx(project, { chain: request.chain })
           break
@@ -756,6 +765,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, ui = {}
             // The chain editor needs every track, because a duck effect has to name
             // the track whose level drives it.
             tracks: project.tracks,
+            ui,
             onClear: clearSelection,
             onEdit: (request) => applyEdit({ ...request, trackId: selection?.trackId, itemId: selection?.itemId }),
           }),

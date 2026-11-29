@@ -9,6 +9,22 @@
  * which keeps every call site readable in the language actually being written.
  */
 export const EN = {
+  '插件路径不能为空': 'The plugin path cannot be empty',
+  '轨道「{0}」改用 {1} 发声': 'Track "{0}" now plays through {1}',
+  '音源不能为空': 'The source cannot be empty',
+  '轨道「{0}」改用音源 {1}': 'Track "{0}" now uses the source {1}',
+  '轨道「{0}」音色改为 {1}': 'Track "{0}" now uses the timbre {1}',
+  '轨道「{0}」使用默认音色': 'Track "{0}" uses the default timbre',
+  '（默认音色）': '(default timbre)',
+  '这一轨由插件发声': 'This track plays through a plugin',
+  '用插件': 'Use plugin',
+  '这一轨由 SoundFont 音源发声': 'This track plays through a SoundFont source',
+  '用音源': 'Use source',
+  '插件路径': 'Plugin path',
+  '预设名': 'Preset name',
+  '留空用插件当前状态': "Leave empty for the plugin's current state",
+  '音源 id': 'Source id',
+  '例如 acoustic grand': 'e.g. acoustic grand',
   '完全控制': 'Full control',
   '专业模式': 'Pro mode',
   '新手': 'Beginner',
