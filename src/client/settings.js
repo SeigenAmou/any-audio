@@ -1243,7 +1243,11 @@ function PluginWorkbench({ notify }) {
   const scanned = useMemo(() => {
     if (!chosenRow) return []
     const name = String(chosenRow.name || '').toLowerCase()
-    const taken = new Set(registered.filter(row => row.state?.path).map(row => String(row.state.path).toLowerCase()))
+    const taken = new Set()
+    for (const row of registered) {
+      if (row.state?.path) taken.add(String(row.state.path).toLowerCase())
+      if (row.state?.source) taken.add(String(row.state.source).toLowerCase())
+    }
     return (presets?.scanned?.files ?? []).filter(row => {
       if (taken.has(String(row.file).toLowerCase())) return false
       const plugin = String(row.plugin || '').toLowerCase()

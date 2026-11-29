@@ -47,7 +47,14 @@ export function cleanState(state) {
   const format = typeof state.format === 'string' && state.format.trim()
     ? state.format.trim().toLowerCase()
     : stateFormatOf(path)
-  return format ? { path, format } : { path }
+  // `source` is the file the person actually imported. It is often not `path`:
+  // a Cubase-style `.vstpreset` wraps a VST2 chunk that we write out as its own
+  // `.fxp`/`.fxb`, so the plugin loads `path` while the scan keeps offering
+  // `source` as "not registered yet" forever.
+  const source = typeof state.source === 'string' ? state.source.trim() : ''
+  const out = format ? { path, format } : { path }
+  if (source && source !== path) out.source = source
+  return out
 }
 
 /** Where presets live. `ANYAUDIO_VST_PRESET_DIR` overrides it, which is what
@@ -219,14 +226,14 @@ export async function importPreset({ name, plugin, file, note }) {
   // written out as the `.fxp`/`.fxb` the plugin itself would have saved. A
   // file without an inner chunk is handed over untouched — a VST3 file is its
   // own format, and only the plugin can judge it.
-  let state = cleanState({ path: source })
+  let state = cleanState({ path: source, source })
   note = String(note ?? '').trim() || `imported from ${basename(source)}`
   const inner = extractVst2Chunk(await readFile(source))
   if (inner) {
     const target = join(presetDir(), `${presetSlug(label)}.${inner.kind === 'FBCh' ? 'fxb' : 'fxp'}`)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, inner.chunk)
-    state = cleanState({ path: target })
+    state = cleanState({ path: target, source })
     note = `imported from ${basename(source)} — the VST2 ${inner.kind === 'FBCh' ? 'bank' : 'program'} chunk it wraps${inner.name ? ` ("${inner.name}")` : ''}, ${inner.programs} program(s)`
   }
   return savePreset({

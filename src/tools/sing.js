@@ -55,8 +55,17 @@ export function parseNote(raw, index) {
 
 /** Split notes on rests (midi=null) or on a gap between notes, zeroing each
  *  phrase's timeline so no leading rest is inserted by the engine. */
-export function splitNotes(notes) {
+export function splitNotes(notes, { absolute = false } = {}) {
   const sorted = [...notes].sort((a, b) => a[0] - b[0])
+  // Absolute mode keeps every note where it was written and sends one phrase.
+  // The engine fills the leading silence itself, so a line written on bars
+  // lands on those bars instead of being pulled back to zero — which is what
+  // "sing along with this backing track" needs. Default mode still splits on
+  // gaps and zeroes each phrase, because that is what a run of separate lines
+  // with breaths wants.
+  if (absolute) {
+    return [sorted.map(([start, dur, midi, lyric]) => [Number(Number(start).toFixed(4)), dur, midi, lyric])]
+  }
   const phrases = []
   let current = []
   for (const note of sorted) {
@@ -124,6 +133,7 @@ export const singToolDefinition = finalizeTool({
       startSec: { type: 'number', description: 'Where the sung voice starts on the project timeline, default 0.' },
       output: { type: 'string', description: 'Optional extra copy of the sung WAV. The project\'s own copy is always written under the project folder.' },
       maxSeconds: { type: 'number', description: 'Safety cap on total audio length in seconds, default 300.' },
+      absolute: { type: 'boolean', description: 'Sing on the timeline exactly as written: one phrase, no zeroing, so notes land on their bars against a backing track. Default false splits at rests and sings the phrases back to back.' },
     },
     required: ['notes', 'projectId'],
   },
@@ -173,7 +183,7 @@ export const singToolDefinition = finalizeTool({
       throw new Error('anyaudio_sing needs a non-empty "notes" array of [startSec, durSec, midi|null, lyric]')
     }
     const notes = args.notes.map((note, index) => parseNote(note, index))
-    const phrases = splitNotes(notes)
+    const phrases = splitNotes(notes, { absolute: args.absolute === true })
     if (phrases.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
 
     const maxSeconds = Number.isFinite(Number(args.maxSeconds)) && Number(args.maxSeconds) > 0
