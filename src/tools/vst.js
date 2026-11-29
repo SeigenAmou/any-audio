@@ -172,7 +172,17 @@ export const vstToolDefinition = finalizeTool({
         const line = (side) => side?.host
           ? `${side.host}${side.version ? ` ${side.version}` : ''}`
           : (side?.error ?? 'unavailable')
-        return [`VST3 host name: ${line(value.vst3)}`, `VST2 host name: ${line(value.vst2)}`, '', value.note ?? ''].join('\n')
+        const preset = value.presetHost
+        const presetLine = preset?.installed
+          ? `${preset.version ?? 'unknown version'} (${preset.path})`
+          : (preset?.error ?? 'not installed')
+        return [
+          `VST3 host name: ${line(value.vst3)}`,
+          `VST2 host name: ${line(value.vst2)}`,
+          `Preset host: ${presetLine}`,
+          '',
+          value.note ?? '',
+        ].join('\n')
       }
       if (value.action === 'scan') {
         const rows = (value.plugins ?? []).map((entry) => {
