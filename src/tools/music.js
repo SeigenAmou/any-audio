@@ -125,6 +125,16 @@ export async function scoreFromMidiPath(value, workspaceRoot, { bars = null, pad
   }
   const parsed = parseMidiFile(buffer)
   const score = scoreFromMidi(parsed, { title: basename(path, extname(path)) })
+  // A .mid carries a program number, never a bank: an imported part has to say
+  // which installed source plays it, or the render would have to guess.
+  const fonts = await loadCatalog()
+  const configured = (await readConfig())?.music?.font ?? null
+  const defaultSource = configured && fonts.some((font) => font.id === configured)
+    ? configured
+    : (fonts.find((font) => font.id === 'generaluser') ?? fonts[0])?.id
+  if (defaultSource) {
+    for (const track of score.tracks) if (!track.source) track.source = defaultSource
+  }
   const sliced = bars === null || bars === undefined ? score : sliceScoreByBars(score, parsed, { bars, pad, beatsPerBar })
   // The score clock is seconds, so the file's own tempo is already baked in.
   // Keep the number so a caller can be told what it was.
@@ -285,18 +295,11 @@ export async function selectSources(compiled, { catalog = null, fonts = null, wo
     if (track.vst || track.hw) continue
     let source = typeof track.source === 'string' ? track.source.trim() : ''
     if (!source) {
-      // A score written before source was required still has to play: fall back
-      // to the first installed font and say which one was used, rather than
-      // refusing a score that worked yesterday.
-      const fallback = fontCatalog.find((font) => font.id === 'generaluser') ?? fontCatalog[0]
-      if (!fallback) {
-        problems.push(`track "${track.name}" names no source and no SoundFont is installed`)
-        continue
-      }
-      // planFonts gives a track with no source the default font, so nothing is
-      // written here: naming a concrete id would load a second bank on top of
-      // the default, and a drum-kit default leaves no offset for another bank.
-      warnings.push(`track "${track.name}": no source named — will use the default font, or a font that can play it`)
+      // Every track names its own source. Falling back to a default font hid
+      // mistakes: a forgotten source played as whatever happened to be
+      // installed, and a drum track silently got the wrong kit. The list at the
+      // end of the error says what could have been written.
+      problems.push(`track "${track.name}" names no source`)
       continue
     }
     const explicit = vst3ById.get(source)

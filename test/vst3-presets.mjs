@@ -537,7 +537,10 @@ test('list 的写法与谱面字段一致，且 list 只读不落盘配置', asy
     assert.ok(font.id && font.name, `SF2 条目缺 id/name：${JSON.stringify(font)}`)
     assert.ok(Array.isArray(font.timbres), `${font.id} 的 timbres 必须是数组`)
     for (const timbre of font.timbres) {
-      assert.match(timbre.write, /^instrument:/, 'SF2 音色的写法必须是 instrument')
+      // A drum kit inside an ordinary bank cannot be reached by GM name: asking
+      // for instrument:"piano" would select the GM grand piano instead, so the
+      // kit is written by program number and that is correct for it.
+      assert.match(timbre.write, /^(instrument:|program:)/, 'SF2 音色的写法必须是 instrument（鼓组按 program）')
     }
   }
 
@@ -546,10 +549,14 @@ test('list 的写法与谱面字段一致，且 list 只读不落盘配置', asy
   const text = sourcesToolDefinition.output.render({ action: 'list' }, listed).map((block) => block.text).join('\n')
   assert.match(text, /每条轨都要写 source/, '清单开头必须说明每条轨都要写 source')
   for (const entry of [...listed.fonts, ...listed.vst3]) {
+    // A VST3 whose file is not on this machine is listed as unavailable and
+    // deliberately gets no write hint: writing it would silently fall back.
+    if (entry.kind === 'vst3' && (typeof entry.plugin !== 'string' || !existsSync(entry.plugin))) continue
     assert.ok(text.includes(`写法: source:"${entry.id}"`), `清单必须给出 ${entry.id} 的写法`)
     assert.ok(text.includes('音色:'), `清单必须给出 ${entry.id} 的音色`)
   }
   for (const entry of listed.vst3) {
+    if (!entry.plugin || !existsSync(entry.plugin)) continue
     if (entry.timbres.length > 0) {
       assert.ok(text.includes('preset:"<音色名>"'), `VST3 清单必须给出 preset 写法：${entry.id}`)
       assert.ok(text.includes(entry.timbres[0].name), `VST3 清单必须列出音色名：${entry.id}`)

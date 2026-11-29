@@ -293,7 +293,7 @@ export const sourcesToolDefinition = finalizeTool({
           lines.push(`  音色: ${formatTimbres(font, 'sf2')}`)
         }
         for (const entry of value.vst3) {
-          if (!existsSync(entry.plugin)) {
+          if (typeof entry.plugin !== 'string' || !existsSync(entry.plugin)) {
             // Listing a plugin that is not on disk teaches a score that silently
             // falls back to a SoundFont (test-compose 2026-11-28). Say so here.
             lines.push(`- [VST3] ${entry.id} — ${entry.name}（未安装，不可用；写了会回退到 SoundFont）`)

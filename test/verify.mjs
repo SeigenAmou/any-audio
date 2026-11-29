@@ -870,14 +870,14 @@ await test('score tracks carry a source, and a missing or unknown one fails clea
   const unknown = await render({ name: 'g', instrument: 'guitar', source: 'no-such-font', notes: [[0, 0.5, 'E3', 80]] })
   assert(/not installed|unknown sound source/.test(unknown), `expected an actionable source error, got "${unknown}"`)
 
-  // A score written before source was required still plays: the track keeps no
-  // source and planFonts gives it the default font. Writing a concrete id here
-  // would load a second bank on top of the default — with a drum-kit default
-  // there is no room for it.
+  // A track that names no source is refused, and the message lists what could
+  // have been written. Playing it on whatever is installed hid which bank a
+  // render actually used; a .mid import fills the source in for the caller.
   const loose = compileScore({ tracks: [{ name: 'g', instrument: 'guitar', notes: [[0, 0.5, 'E3', 80]] }] })
-  const selected = await selectSources(loose, {})
-  assert(selected.warnings.some((warning) => /no source named/.test(warning)), `a missing source should warn, got ${JSON.stringify(selected.warnings)}`)
-  assert(loose.tracks[0].source === undefined, 'a missing source stays unset so planFonts plays it on the default font')
+  let looseError = ''
+  try { await selectSources(loose, {}) } catch (error) { looseError = error.message }
+  assert(/track "g" names no source/.test(looseError), `a missing source must be reported, got "${looseError}"`)
+  assert(/Available sources:/.test(looseError), 'the error must list the sources that could be used')
 })
 
 await test('per-track source is reported for every track', async () => {
