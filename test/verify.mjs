@@ -1571,6 +1571,53 @@ await test('anyaudio_midi exports, imports and analyzes a real file', async () =
   }
 })
 
+await test('a .mid at its own tempo survives the early-warning path', async () => {
+  const { encodeMidiFile } = await import('../src/audio/midi-file.js')
+  const dir = join(repoRoot, '.anyaudio', 'test-tmp-tempo-midi')
+  await mkdir(dir, { recursive: true })
+  try {
+    const file = join(dir, 'at-152.mid')
+    await writeFile(file, encodeMidiFile({
+      tracks: [{ name: 'lead', channel: 0, notes: [{ start: 0, duration: 1, midi: 60, velocity: 90 }] }],
+    }, { bpm: 152, title: 'at-152' }))
+    // The BPM note is collected before the score is compiled, so it used to
+    // push into a `const` declared later in execute() and the call died with
+    // "Cannot access 'warnings' before initialization" — for every non-120 BPM
+    // file, which is most of the corpus. A dry run reaches that line too.
+    const reply = await tools.get('anyaudio_music').execute({
+      projectId: await freshAttach(),
+      midiFile: file,
+      dryRun: true,
+    }, exec)
+    assert(reply.ok === true, 'a non-120 BPM .mid renders a plan instead of throwing')
+    assert(
+      (reply.warnings ?? []).some((warning) => /152 BPM/.test(warning)),
+      `the reply says the file is played at its own tempo (got ${JSON.stringify(reply.warnings ?? [])})`,
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await test('a .mid on a program with no name still compiles', async () => {
+  const { scoreFromMidi } = await import('../src/audio/midi-file.js')
+  // GM 7 is Clavinet; this plugin's instrument list has no name for it. The
+  // import used to invent "program-7", which compileScore rejects as an
+  // unknown instrument, so any .mid using that patch failed to render at all.
+  const score = scoreFromMidi({
+    tracks: [{
+      name: '',
+      programs: { 7: 7 },
+      notes: [{ channel: 7, start: 0, duration: 1, midi: 60, velocity: 90 }],
+    }],
+  })
+  const track = score.tracks[0]
+  assert(track.program === 7, 'the channel keeps its GM program')
+  assert(track.instrument === undefined, `no instrument name is invented (got ${JSON.stringify(track.instrument)})`)
+  const compiled = compileScore(score)
+  assert(compiled.tracks[0].program === 7, 'the part compiles onto program 7')
+})
+
 await test('anyaudio_music can hand the arrangement back as a .mid', async () => {
   const { parseMidiFile } = await import('../src/audio/midi-file.js')
   const result = await tools.get('anyaudio_music').execute({

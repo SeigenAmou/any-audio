@@ -476,7 +476,11 @@ export function scoreFromMidi(parsed, { title = null } = {}) {
     used.add(name)
     return {
       name,
-      instrument: drum ? 'drums' : programName(program),
+      // A program with no name this plugin knows must travel as the number
+      // alone: `program-7` is not an instrument name, and compileScore would
+      // reject the whole score with "unknown instrument". The channel's GM
+      // program is still carried, so the part renders on the right patch.
+      ...(drum ? { instrument: 'drums' } : (PROGRAM_NAMES.has(Number(program)) ? { instrument: PROGRAM_NAMES.get(Number(program)) } : {})),
       program,
       channel,
       ...(drum ? { drums: true } : {}),

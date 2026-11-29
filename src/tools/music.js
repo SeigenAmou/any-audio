@@ -611,11 +611,16 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
     const workspaceRoot = await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_music')
     const { config } = await readConfig()
+    // Warnings collected before the score exists; they are merged into the
+    // final list further down. They need their own array because that list is
+    // a `const` declared after the render, so pushing into it here would hit
+    // the temporal dead zone and fail the whole call.
+    const earlyWarnings = []
     if (args.midiFile !== undefined && args.score !== undefined) {
       throw new Error('pass "score" or "midi", not both: "midi" is shorthand for reading a .mid into a score')
     }
     if (args.bars !== undefined && args.midiFile === undefined) {
-      warnings.push('"bars" only applies to "midiFile": a score is already the slice you wrote')
+      earlyWarnings.push('"bars" only applies to "midiFile": a score is already the slice you wrote')
     }
     const rawScore = args.midiFile !== undefined
       ? await scoreFromMidiPath(args.midiFile, workspaceRoot, {
@@ -625,7 +630,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
       })
       : await readJsonParam(args.score, 'score', { workspaceRoot })
     if (args.midiFile !== undefined && rawScore.midiBpm && rawScore.midiBpm !== 120) {
-      warnings.push(`the .mid is at ${rawScore.midiBpm} BPM and is played at its own tempo, not 120`)
+      earlyWarnings.push(`the .mid is at ${rawScore.midiBpm} BPM and is played at its own tempo, not 120`)
     }
     // A track may point at a saved patch instead of repeating a plugin path and
     // two hundred parameter values. Resolution is async, so it happens here and
@@ -694,7 +699,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
         tempo: compiled.tempo ?? null,
         tracks: described,
         fonts: (plan.banks ?? []).map((bank) => ({ id: bank.id ?? null, path: bank.path ?? null })),
-        warnings: [...(compiled.warnings ?? []), ...(plan.warnings ?? [])],
+        warnings: [...earlyWarnings, ...(compiled.warnings ?? []), ...(plan.warnings ?? [])],
         ...(roll ? { roll } : {}),
       }
     }
@@ -956,7 +961,7 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
           : {}),
       }
     })
-    const warnings = [...compiled.warnings, ...plan.warnings, ...selection.warnings, ...layoutNotes]
+    const warnings = [...earlyWarnings, ...compiled.warnings, ...plan.warnings, ...selection.warnings, ...layoutNotes]
     if (defaultNote) warnings.push(defaultNote)
     for (const failure of rendered.vstErrors ?? []) {
       warnings.push(`the plugin part "${failure.name}" (${basename(failure.plugin)}) did not render — ${failure.message}. The rest of the score was mixed without it.`)
