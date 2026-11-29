@@ -2729,5 +2729,46 @@ await test('a provider that speaks the source protocol describes itself and rend
   }
 })
 
+
+await test('automation reaches any CC, a program change and a step curve', async () => {
+  const compiled = compileScore({
+    durationSec: 4,
+    tracks: [{ name: 'lead', instrument: 'piano', source: 'generaluser', notes: [[0, 1, 60, 100]] }],
+    automation: [
+      { track: 'lead', controller: 'cc:64', points: [[0, 0], [2, 127]] },
+      { track: 'lead', controller: 'pc', points: [[0.5, 3], [3, 12]] },
+      { track: 'lead', controller: 'cc:1', curve: 'step', points: [[0, 0], [1, 90], [2, 40]] },
+    ],
+  })
+  const events = compiled.tracks[0].events
+  const cc64 = events.filter((event) => event.type === 'cc' && event.controller === 64)
+  assert(cc64.length > 20, `cc:64 must be sampled, got ${cc64.length}`)
+  assert(cc64[0].value === 0 && cc64[cc64.length - 1].value === 127, 'cc:64 runs from 0 to 127')
+  const pc = events.filter((event) => event.type === 'program' && event.t > 0)
+  assert(pc.length === 2, `a program change is one event per point, got ${pc.length}`)
+  assert(pc.map((event) => event.program).join(',') === '3,12', 'the program numbers are carried as written')
+  const cc1 = events.filter((event) => event.type === 'cc' && event.controller === 1)
+  assert(cc1.length === 3, `a step curve sends only its points, got ${cc1.length}`)
+  assert(cc1.map((event) => event.value).join(',') === '0,90,40', 'a step curve holds, it does not ramp')
+
+  const bare = compileScore({
+    durationSec: 2,
+    tracks: [{ name: 'pad', instrument: 'piano', source: 'generaluser', notes: [[0, 1, 60, 100]] }],
+  })
+  const plugin = compileScore({
+    durationSec: 2,
+    tracks: [{ name: 'pad', instrument: 'piano', source: 'generaluser', notes: [[0, 1, 60, 100]] }],
+    automation: [{ track: 'pad', controller: 'vst:Cutoff', points: [[0, 0], [1, 1]] }],
+  })
+  assert(
+    plugin.warnings.some((warning) => /not applied by the built-in renderers/.test(warning)),
+    `plugin automation must be reported, got ${JSON.stringify(plugin.warnings)}`,
+  )
+  assert(
+    plugin.tracks[0].events.length === bare.tracks[0].events.length,
+    'an unsupported parameter curve must not fake events',
+  )
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

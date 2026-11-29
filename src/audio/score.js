@@ -527,30 +527,75 @@ function applyHumanize(notes, humanize, seed) {
  * between two points, one event every 50 ms. Both the automation points and the
  * note-anchored `expr` marks end up here, so the two routes cannot drift apart.
  */
-function sampleCurve(points, controller) {
+function sampleCurve(points, { controller = null, kind = 'cc', curve = 'linear' } = {}) {
   const events = []
   const step = 1 / 20
+  const eventOf = (t, value) => (kind === 'pc'
+    ? { t, type: 'program', program: Math.round(value) }
+    : { t, type: 'cc', controller, value: Math.round(value) })
   for (let i = 0; i < points.length; i++) {
     const current = points[i]
-    events.push({ t: current.t, type: 'cc', controller, value: Math.round(current.value) })
+    events.push(eventOf(current.t, current.value))
     const next = points[i + 1]
     if (!next) continue
+    const segmentCurve = current.curve ?? curve
+    // A step curve holds the value until the next point: MIDI controllers already
+    // hold, so the point itself is the whole segment. A program change cannot be
+    // interpolated at all — there is no program 7.5 — so it always steps.
+    if (kind === 'pc' || segmentCurve === 'step' || segmentCurve === 'hold') continue
     const span = next.t - current.t
     if (span <= step) continue
     for (let t = current.t + step; t < next.t - 1e-6; t += step) {
       const ratio = (t - current.t) / span
-      events.push({ t, type: 'cc', controller, value: Math.round(current.value + (next.value - current.value) * ratio) })
+      events.push(eventOf(t, current.value + (next.value - current.value) * ratio))
     }
   }
   return events
+}
+
+/**
+ * What a controller name means. `"cc:64"` reaches any of the 128 controllers,
+ * `"pc"` is a program change, and `"vst:<name>"` / `"vst2:<name>"` name a plugin
+ * parameter. The named forms keep working (`expression` is CC 11).
+ */
+function parseController(controller) {
+  if (typeof controller === 'number' && Number.isFinite(controller)) {
+    return { kind: 'cc', cc: Math.trunc(controller) }
+  }
+  const text = String(controller ?? 'expression').trim().toLowerCase()
+  const ccMatch = /^cc\s*:\s*(\d{1,3})$/.exec(text)
+  if (ccMatch) return { kind: 'cc', cc: Number(ccMatch[1]) }
+  if (text === 'pc' || text === 'program' || text === 'program-change') return { kind: 'pc', cc: null }
+  const vstMatch = /^(vst3?|vst2)\s*:\s*(.+)$/.exec(text)
+  if (vstMatch) return { kind: 'param', cc: null, family: vstMatch[1], name: vstMatch[2].trim() }
+  const cc = AUTOMATION[text]
+  return { kind: 'cc', cc }
 }
 
 function automationEvents(automation, warn) {
   const trackName = automation.track ?? automation.name
   if (!trackName) throw new Error('automation entry needs a track name')
   const controller = automation.controller ?? automation.cc
-  const cc = typeof controller === 'number' ? controller : AUTOMATION[String(controller ?? 'expression').toLowerCase()]
-  if (cc === undefined) throw new Error(`unknown automation controller "${controller}"`)
+  const target = parseController(controller)
+  if (target.kind === 'cc' && target.cc === undefined) {
+    throw new Error(
+      `unknown automation controller "${controller}". Use a named one (volume, pan, expression, `
+      + 'sustain, reverb-send), "cc:<0-127>" for any other controller, or "pc" for a program change.',
+    )
+  }
+  if (target.kind === 'cc' && (target.cc < 0 || target.cc > 127)) {
+    throw new Error(`automation controller "cc:${target.cc}" is out of range: CC numbers are 0..127`)
+  }
+  if (target.kind === 'param') {
+    // The built-in renderers play a part in one pass; a plugin parameter that
+    // moves mid-render needs a renderer that can set it between blocks. Saying so
+    // is better than accepting the curve and rendering the default value.
+    warn(
+      `track "${trackName}": automation of ${target.family} parameter "${target.name}" is not applied by the built-in renderers yet — `
+      + 'the curve is ignored. Use a MIDI controller instead, or set the parameter on the track (vst params) for a fixed value.',
+    )
+    return { trackName, events: [] }
+  }
   const points = automation.points
   if (!Array.isArray(points) || points.length === 0) throw new Error(`automation for "${trackName}" needs points`)
   const clamped = []
@@ -577,7 +622,11 @@ function automationEvents(automation, warn) {
     )
   }
   parsed.sort((a, b) => a.t - b.t)
-  return { trackName, events: sampleCurve(parsed, cc) }
+  const curve = automation.curve === 'step' || automation.curve === 'hold' ? 'step' : 'linear'
+  return {
+    trackName,
+    events: sampleCurve(parsed, { controller: target.cc, kind: target.kind === 'pc' ? 'pc' : 'cc', curve }),
+  }
 }
 
 /**
@@ -600,7 +649,7 @@ function expressionEvents(notes) {
   if (marks.size === 0) return []
   const points = [{ t: 0, value: 127 }, ...[...marks].map(([t, value]) => ({ t, value }))]
   points.sort((a, b) => a.t - b.t)
-  return sampleCurve(points, 11)
+  return sampleCurve(points, { controller: 11 })
 }
 
 /**
