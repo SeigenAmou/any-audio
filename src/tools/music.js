@@ -291,8 +291,9 @@ export async function selectSources(compiled, { catalog = null, fonts = null, wo
 
   for (const track of compiled.tracks) {
     // Our own plugin and hardware parts name their sound source directly — a
-    // plugin path or a MIDI port — so the catalog check does not apply to them.
-    if (track.vst || track.hw) continue
+    // plugin path or a MIDI port — and a provider track's sound lives in the
+    // provider process it names, so the catalog check does not apply to them.
+    if (track.vst || track.hw || track.provider) continue
     let source = typeof track.source === 'string' ? track.source.trim() : ''
     if (!source) {
       // Every track names its own source. Falling back to a default font hid
@@ -662,7 +663,16 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
         defaultNote = `the saved default sound source "${resolved.configured}" is no longer installed; used ${basename(resolved.path)} instead — pick another default with anyaudio_sources action "use"`
       }
     }
-    const plan = await planFonts(mixed ? sf2Compiled : compiled, { workspaceRoot, fontPath })
+    // Provider parts render in another process, so the SoundFont planner must not
+    // claim a program or a bank for them: it would talk about a part that never
+    // reaches the synth and warn about a font it never needs.
+    const planBase = mixed ? sf2Compiled : compiled
+    const plan = await planFonts(
+      planBase.tracks.some((track) => track.provider)
+        ? { ...planBase, tracks: planBase.tracks.filter((track) => !track.provider) }
+        : planBase,
+      { workspaceRoot, fontPath },
+    )
     if (args.dryRun === true) {
       // A dry run answers "what will this sound like and with what" without
       // touching an audio device, a plugin or a bank: it is the arrangement
@@ -671,15 +681,19 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
         const notes = track.notes ?? []
         const first = notes.length ? Math.min(...notes.map((note) => note.start)) : null
         const last = notes.length ? Math.max(...notes.map((note) => note.start + note.duration)) : null
+        // A part something else renders (a provider process, a plugin, a hardware
+        // module, a recording) has no SoundFont program; printing `piano /
+        // program 0` would name a sound that never plays.
+        const noFont = Boolean(track.provider || track.audio || track.hw || track.midi)
         return {
           name: track.name,
           kind: track.vst3 ? 'vst3' : track.vst ? 'vst' : track.provider ? 'provider' : track.hw ? 'hw' : track.midi ? 'midi' : track.audio ? 'audio' : 'font',
           notes: notes.length,
           firstNoteSec: first,
           lastNoteSec: last,
-          instrument: track.vst ? undefined : track.vst3 ? track.source : track.hw ? undefined : track.instrument,
-          program: track.vst3 ? undefined : track.program,
-          bank: track.vst ? track.vst.bank ?? undefined : track.bank,
+          instrument: track.vst ? undefined : track.vst3 ? track.source : track.hw || track.provider ? undefined : track.instrument,
+          program: track.vst3 || noFont ? undefined : track.program,
+          bank: track.vst ? track.vst.bank ?? undefined : noFont ? undefined : track.bank,
           bankLsb: track.vst ? track.vst.bankLsb ?? undefined : undefined,
           channel: track.channel,
           preset: track.vst ? track.vst.preset ?? undefined : track.vst3 ? track.preset : undefined,
@@ -942,13 +956,13 @@ ${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
               : track.provider ? `provider: ${track.provider.command}${track.provider.source ? ` (${track.provider.source})` : ''}`
               : track.audio ? `audio: ${basename(track.audio.path)}`
                 : track.instrument,
-        program: vst3 ? null : assignment?.program ?? track.program,
+        program: vst3 || (track.provider || track.audio || track.hw || track.midi) ? null : assignment?.program ?? track.program,
         // The bank the render actually used: an object-form instrument names a
         // patch outside bank 0, and the reply has to show which one was loaded
         // rather than echoing the name the score wrote.
-        bank: vst3 ? null : assignment?.bank ?? track.bank ?? 0,
-        source: vst3 ? vst3.id : assignment?.source,
-        sourceKind: vst3 ? 'vst3' : 'sf2',
+        bank: vst3 || (track.provider || track.audio || track.hw || track.midi) ? null : assignment?.bank ?? track.bank ?? 0,
+        source: vst3 ? vst3.id : track.provider || track.audio ? undefined : assignment?.source,
+        sourceKind: vst3 ? 'vst3' : track.provider || track.audio ? undefined : 'sf2',
         // The timbre the score named, echoed back so the reply says which one
         // was rendered; a VST3 track without one used the instrument default.
         ...(vst3 && track.preset ? { preset: track.preset } : {}),

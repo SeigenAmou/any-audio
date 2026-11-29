@@ -26,6 +26,9 @@ export function partKind(track) {
   // A part that only sends MIDI plays on a module and records nothing, so it
   // has no audio of its own — worth its own kind instead of pretending to be sf2.
   if (track.midi) return 'midi'
+  // Another process renders this part (a singer, a model); it is not a font part
+  // even though it has no plugin path of its own.
+  if (track.provider) return 'provider'
   return 'sf2'
 }
 
@@ -42,6 +45,11 @@ export function partTarget(track) {
     const plugin = track.vst?.plugin ?? track.vst3?.plugin ?? 'a plugin'
     const name = String(plugin).replace(/^.*[\\/]/, '')
     return `-> ${name} ${channel}`.trim()
+  }
+  if (kind === 'provider') {
+    const spec = track.provider ?? {}
+    const source = spec.source ?? spec.preset ?? ''
+    return `provider: ${spec.command ?? 'a process'}${source ? ` (${source})` : ''}`
   }
   const source = track.source?.id ?? track.source ?? 'the default font'
   const instrument = track.instrument ?? (track.program !== undefined ? `program ${track.program}` : '')

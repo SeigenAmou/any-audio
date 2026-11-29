@@ -2730,6 +2730,54 @@ await test('a provider that speaks the source protocol describes itself and rend
 })
 
 
+await test('a score can name a provider and its part lands in the mix', async () => {
+  const music = tools.get('anyaudio_music')
+  const score = {
+    title: 'provider-track',
+    tracks: [{
+      name: 'tone',
+      provider: {
+        command: process.execPath,
+        args: [resolve('test/fixtures/tone-provider.mjs')],
+        source: 'tone.sine',
+        timeoutMs: 60000,
+      },
+      notes: [[0, 1, 'A4', 90]],
+    }],
+  }
+  const dry = await music.execute({ projectId: await freshAttach(), score, dryRun: true }, exec)
+  assert(dry.ok === true, 'the plan is written')
+  const planned = dry.tracks.find((track) => track.name === 'tone')
+  assert(planned?.kind === 'provider', `the part is a provider, got ${planned?.kind}`)
+  assert(/^provider: /.test(planned.target ?? ''), `the target names the process, got ${planned?.target}`)
+  // A provider renders its own sound: it must not claim a SoundFont program or
+  // bank, and no font needs loading for a score that has no font part.
+  assert(planned.program === undefined, `a provider part claims no program, got ${planned.program}`)
+  assert(planned.bank === undefined, `a provider part claims no bank, got ${planned.bank}`)
+  assert((dry.fonts ?? []).length === 0, 'no font is loaded for a provider-only score')
+
+  const dir = await mkdtemp(join(tmpdir(), 'anyaudio-provider-track-'))
+  try {
+    const out = join(dir, 'tone.wav')
+    const result = await music.execute({
+      projectId: await freshAttach(),
+      score,
+      durationSec: 1.5,
+      tailSec: 0,
+      peakDb: -3,
+      output: out,
+    }, exec)
+    assert(result.ok === true, 'the score renders')
+    const part = result.tracks.find((track) => track.name === 'tone')
+    assert(/^provider: /.test(part?.instrument ?? ''), `the reply names the provider, got ${part?.instrument}`)
+    const wav = parseWav(await readFile(out))
+    const peak = peakOf(wav.channels)
+    assert(peak > 0.2, `the provider's audio is in the mix, got peak ${peak}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 await test('automation reaches any CC, a program change and a step curve', async () => {
   const compiled = compileScore({
     durationSec: 4,

@@ -99,7 +99,9 @@ export async function renderCompiled(compiled, options) {
   // and silently play the default piano.
   // A recorded part is summed in as samples; the SoundFont engine has nothing
   // to play for it, so it must not be handed to the synth (and must not take a channel).
-  const playable = compiled.tracks.filter((track) => !(track.vst && track.vst.plugin) && !track.hw && !track.audio)
+  // A provider part is the same story: another process renders it and it joins
+  // the sum, so the synth must not claim a channel for it either.
+  const playable = compiled.tracks.filter((track) => !(track.vst && track.vst.plugin) && !track.hw && !track.audio && !track.provider)
   const tracks = onlyTrack ? playable.filter((track) => track.name === onlyTrack) : playable
   if (onlyTrack && tracks.length === 0) {
     if (compiled.tracks.some((track) => track.name === onlyTrack && track.vst && track.vst.plugin)) {
