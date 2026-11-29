@@ -120,11 +120,8 @@ export const singToolDefinition = finalizeTool({
     type: 'object',
     properties: {
       notes: {
-        type: 'array',
-        description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine.',
-        items: {
-          oneOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }],
-        },
+        type: 'string',
+        description: 'JSON text of the song notes: a list of four-field entries, each [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine. Example: "[[0,1,60,\"a\"],[1,1,62,\"b\"]]".',
       },
       projectId: { type: 'string', description: 'The clip bay project this singing belongs to. Required: run anyaudio_project mode:"create" first when the task has no project yet.' },
       voicebank: { type: 'string', description: 'Optional voicebank name or directory; defaults to the configured/installed voicebank.' },
@@ -179,10 +176,16 @@ export const singToolDefinition = finalizeTool({
   async execute(args, exec) {
     const workspaceRoot = await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_sing')
-    if (!Array.isArray(args.notes) || args.notes.length === 0) {
-      throw new Error('anyaudio_sing needs a non-empty "notes" array of [startSec, durSec, midi|null, lyric]')
+    let rawNotes = args.notes
+    if (typeof rawNotes === 'string') {
+      try { rawNotes = JSON.parse(rawNotes) } catch (error) {
+        throw new Error(`anyaudio_sing could not read "notes" as JSON: ${error?.message ?? error}`)
+      }
     }
-    const notes = args.notes.map((note, index) => parseNote(note, index))
+    if (!Array.isArray(rawNotes) || rawNotes.length === 0) {
+      throw new Error('anyaudio_sing needs a non-empty "notes" list of [startSec, durSec, midi|null, lyric] (pass it as a JSON string)')
+    }
+    const notes = rawNotes.map((note, index) => parseNote(note, index))
     const phrases = splitNotes(notes, { absolute: args.absolute === true })
     if (phrases.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
 

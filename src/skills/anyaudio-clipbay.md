@@ -48,7 +48,7 @@
 2. 三个生成型工具都带上 projectId，素材自动入工程、自动建轨、自动落片段：
    anyaudio_music({ projectId, score, stems: true })   ← 每条 stem 各占一轨
    anyaudio_tts({ projectId, text, items: [{ text, voice }] })   ← 同一音色归到一轨
-   anyaudio_sing({ projectId, notes: [[startSec, durSec, midi|null, lyric], ...] })   ← 人声单独一轨
+   anyaudio_sing({ projectId, notes: "[[startSec, durSec, midi|null, lyric], ...]" })   ← 人声单独一轨，notes 是 JSON 文本
    anyaudio_sfx({ projectId, items: [...] })  ← 每个音效一个片段，自动落轨
 
    用户自有文件（他给的 MP3、要用的素材）才走 add_material：
