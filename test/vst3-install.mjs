@@ -263,7 +263,12 @@ test('python 解析优先级：options.python > ANYAUDIO_VST3_PYTHON > 用户级
     // 4. No user-level runtime → the repo's own .venv (existence not required).
     clearEnv()
     process.env.ANYAUDIO_VST3_DIR = join(WORK, 'empty-root')
-    assert.equal(resolveVst3Python(), REPO_VENV_PYTHON, '没有用户级 runtime 时回退仓库 .venv')
+    // A checkout with a .venv gets it; a machine without one falls through to a
+    // stock Python (the worker reports a missing pedalboard on its own), so the
+    // contract here is "not the user-level runtime, and the path exists".
+    const fallback = resolveVst3Python()
+    assert.ok(fallback !== installed, '没有用户级 runtime 时不应返回它')
+    assert.ok(fallback === REPO_VENV_PYTHON || existsSync(fallback), '回退到仓库 .venv 或系统 python')
 
     // 3. User-level runtime present → it wins over the repo venv.
     process.env.ANYAUDIO_VST3_DIR = root
