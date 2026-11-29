@@ -562,12 +562,16 @@ function parseController(controller) {
   if (typeof controller === 'number' && Number.isFinite(controller)) {
     return { kind: 'cc', cc: Math.trunc(controller) }
   }
-  const text = String(controller ?? 'expression').trim().toLowerCase()
+  const original = String(controller ?? 'expression').trim()
+  const text = original.toLowerCase()
   const ccMatch = /^cc\s*:\s*(\d{1,3})$/.exec(text)
   if (ccMatch) return { kind: 'cc', cc: Number(ccMatch[1]) }
   if (text === 'pc' || text === 'program' || text === 'program-change') return { kind: 'pc', cc: null }
-  const vstMatch = /^(vst3?|vst2)\s*:\s*(.+)$/.exec(text)
-  if (vstMatch) return { kind: 'param', cc: null, family: vstMatch[1], name: vstMatch[2].trim() }
+  // Match the prefix case-insensitively but keep the parameter name as written:
+  // plugin parameter names are displayed to the person, and lowercasing them here
+  // would turn "VCF CUTOFF FREQ" into a name no manual mentions.
+  const vstMatch = /^(vst3?|vst2)\s*:\s*(.+)$/i.exec(original)
+  if (vstMatch) return { kind: 'param', cc: null, family: vstMatch[1].toLowerCase(), name: vstMatch[2].trim() }
   const cc = AUTOMATION[text]
   return { kind: 'cc', cc }
 }
@@ -587,14 +591,19 @@ function automationEvents(automation, warn) {
     throw new Error(`automation controller "cc:${target.cc}" is out of range: CC numbers are 0..127`)
   }
   if (target.kind === 'param') {
-    // The built-in renderers play a part in one pass; a plugin parameter that
-    // moves mid-render needs a renderer that can set it between blocks. Saying so
-    // is better than accepting the curve and rendering the default value.
+    // The built-in renderers play a part in one pass, so a parameter cannot move
+    // mid-render. A curve still says something useful: its first point is the
+    // value the part starts from, and that one can be applied before rendering.
+    const points = automation.points
+    if (!Array.isArray(points) || points.length === 0) throw new Error(`automation for "${trackName}" needs points`)
+    const first = points[0]
+    const value = Number(Array.isArray(first) ? first[1] : first?.value)
+    if (!Number.isFinite(value)) throw new Error(`automation for "${trackName}" needs a numeric value at every point`)
     warn(
-      `track "${trackName}": automation of ${target.family} parameter "${target.name}" is not applied by the built-in renderers yet — `
-      + 'the curve is ignored. Use a MIDI controller instead, or set the parameter on the track (vst params) for a fixed value.',
+      `track "${trackName}": ${target.family} parameter "${target.name}" is set once, to ${value}, before the part is rendered — `
+      + 'a curve cannot move it while the part plays. The rest of the points are ignored.',
     )
-    return { trackName, events: [] }
+    return { trackName, events: [{ type: 'param', parameter: target.name, value, t: 0 }] }
   }
   const points = automation.points
   if (!Array.isArray(points) || points.length === 0) throw new Error(`automation for "${trackName}" needs points`)
@@ -916,7 +925,19 @@ export function compileScore(score, { sampleRate = 48000, externals = [] } = {})
     if (events[0]?.controller === 11 && target.notes.some((note) => note.expr !== undefined)) {
       warn(`track "${trackName}": "expr" marks and an "expression" automation curve both drive CC11 — use one of them, since the last event at each moment wins`)
     }
-    for (const event of events) target.events.push({ ...event, channel: target.channel })
+    // A plugin parameter is not a MIDI event: it becomes a fixed value on the
+    // part, so the renderer sets it once before the first block.
+    for (const event of events.filter((item) => item.type === 'param')) {
+      if (!target.vst) {
+        warn(`track "${trackName}": "${event.parameter}" is a plugin parameter, but this track names no vst — the value is ignored`)
+        continue
+      }
+      target.vst = { ...target.vst, params: { ...(target.vst.params ?? {}), [event.parameter]: event.value } }
+    }
+    for (const event of events) {
+      if (event.type === 'param') continue
+      target.events.push({ ...event, channel: target.channel })
+    }
     target.events.sort((a, b) => a.t - b.t || EVENT_PRIORITY[a.type] - EVENT_PRIORITY[b.type])
   }
 

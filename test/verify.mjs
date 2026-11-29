@@ -2757,16 +2757,30 @@ await test('automation reaches any CC, a program change and a step curve', async
   })
   const plugin = compileScore({
     durationSec: 2,
-    tracks: [{ name: 'pad', instrument: 'piano', source: 'generaluser', notes: [[0, 1, 60, 100]] }],
-    automation: [{ track: 'pad', controller: 'vst:Cutoff', points: [[0, 0], [1, 1]] }],
+    tracks: [
+      { name: 'pad', vst: { plugin: 'C:/plugins/Juno.vst3' }, notes: [[0, 1, 60, 100]] },
+      { name: 'pluck', instrument: 'piano', source: 'generaluser', notes: [[0, 1, 60, 100]] },
+    ],
+    automation: [
+      { track: 'pad', controller: 'vst:Cutoff', points: [[0, 0.8], [1, 0.1]] },
+      { track: 'pluck', controller: 'vst2:Cutoff', points: [[0, 0.5]] },
+    ],
   })
   assert(
-    plugin.warnings.some((warning) => /not applied by the built-in renderers/.test(warning)),
-    `plugin automation must be reported, got ${JSON.stringify(plugin.warnings)}`,
+    Math.abs((plugin.tracks[0].vst.params ?? {}).Cutoff - 0.8) < 1e-9,
+    `a plugin parameter takes the first point of its curve, got ${JSON.stringify(plugin.tracks[0].vst.params)}`,
   )
   assert(
-    plugin.tracks[0].events.length === bare.tracks[0].events.length,
-    'an unsupported parameter curve must not fake events',
+    plugin.warnings.some((warning) => /set once, to 0\.8/.test(warning)),
+    `the one-shot parameter must say so, got ${JSON.stringify(plugin.warnings)}`,
+  )
+  assert(
+    plugin.warnings.some((warning) => /names no vst/.test(warning)),
+    `a parameter on a non-plugin track must warn, got ${JSON.stringify(plugin.warnings)}`,
+  )
+  assert(
+    plugin.tracks[1].events.every((event) => event.type !== 'param'),
+    'a parameter must never become a fake MIDI event',
   )
 })
 

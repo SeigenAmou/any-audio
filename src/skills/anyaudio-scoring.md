@@ -386,6 +386,8 @@ SoundFont 是通用音色库，胜在什么都有、随处能跑；但有些声�
 
 **两条通道的区别要说清，别混用**：VST2 声部送进去的是 MIDI 文件，所以谱面的 `automation`（CC 事件）真的会到达插件——插件若开了 MIDI Learn / 固定 CC 映射（例如 SRX 的 CC7 音量、CC91 混响发送），可以用 `{"track":"keys","controller":7,"points":[[0,127],[4,40]]}` 这样推它。VST3 声部走 pedalboard，插件只收到音频缓冲、收不到 MIDI，所以对 VST3 来说参数只有两条路：`params`（参数名，`action:"info"` 里能查到）和预设文件。
 
+`automation` 里写 `"controller":"vst:<参数名>"`（或 `"vst2:<参数名>"`）也会落到这条路上：它取曲线的**第一个点**当作这个声部的固定参数值，在渲染开始前设一次——内置渲染器一遍就把整段播完，中途没有可以插进去改参数的时机，所以曲线剩下的点不起作用（回执里会说明这一点，不会假装扫了频）。要真的让参数随时间动，得等渲染器支持分段设置，或者改用插件自己的 MIDI CC 映射（只对 VST2 / 硬件声部有效）。名字按你写的原样传下去，`VCF CUTOFF FREQ` 和 `vcf_cutoff_freq` 都能认。
+
 **一个插件里的多个模块（多音色插件）**：GM/多音色音源（Super Quartet、Hyper Canvas、Orchestral、XV-5080 这类）一个实例里放多个模块，每个模块吃一条 MIDI 通道、并靠 bank 选类别——谱面里给 `"vst"` 写 `"channel"` 指定通道，`"bank"`（CC0，MSB）与 `"bankLsb"`（CC32，LSB）在曲首发给插件，之后才发 `program`。同一个插件路径的多条轨道可以各走各的通道。
 
 **先看手册里的表，再决定怎么写 bank**：乐器分类几乎都写在手册的 bank 表里——Orchestral 是 MSB 0 / LSB 0–6（0 弦乐组、1 独奏弦乐、2 铜管组、3 独奏铜管、4 木管、5 键盘打击乐、6 节奏组），Super Quartet 是 MSB 0–3（钢琴/吉他/贝斯/鼓）。所以读手册时要主动搜 `PC` `MSB` `LSB` `Bank` `CC#` `Controller` `Note#` 这些字眼，把「哪个 bank/program 是哪个音色」抄进说明书；不抄，写声部时就只能瞎猜。
