@@ -372,6 +372,8 @@ SoundFont 是通用音色库，胜在什么都有、随处能跑；但有些声�
 
 四条要点：①**文件原样交给插件，这边不解析**——它属于插件，改动它是插件的职责；②加载失败不会静音或崩掉，回执的 `warnings` 里写明 `state: …` 是哪一步失败，该声部照常用默认音色渲染；③`.vstpreset` 是 VST3 的格式，`.fxp`/`.fxb` 是 VST2 的，选错了插件会拒绝，报错会告诉你；④**文件从哪来**：让用户在任意能打开插件窗口的宿主里（FL Studio、Cubase、Maschine 都行）把音色调好，另存为预设——VST3 存成 `.vstpreset`、VST2 存成 `.fxp`（单个音色）或 `.fxb`（整个音色库），然后把路径发过来。不要替用户猜某个插件「应该」怎么调，那是只有窗口里才看得见的东西。
 
+**有些插件的预设文件读不进来**：Roland 的 SD-8 XS_TISR 这类插件把整个音色库包成一个 `CcnK`/`FBCh` 的 VST2 bank chunk（`.vstpreset` 里也是它），dawdreamer 的 `load_state` 会**静默接受但什么也不改**，`load_preset` 则明确返回拒绝。回执里现在会写 `state: … is a VST2 bank chunk (CcnK/FBCh), which the plugin reads only in its own window`，别把这句略过——它的意思是这一轨会用插件当时的音色渲染。这类插件要换音色，两条路：在它自己的窗口里把单个音色另存为 `.fxp`，或者直接写参数。`anyaudio_vst {action:"probe"}` 对 SD-8 给出 233 个 0–1 归一化的旋钮（`MASTER LEVEL`、`PATCH LEVEL`、`TONE1 LEVEL`、`CUTOFF OFFSET`、`ATTACK TIME OFFSET` 等），实测 `{"MASTER LEVEL": 0.2}` 把同一段 MIDI 的峰值从 −20.9 dBFS 压到 −34.8 dBFS；`get_patch` 拿到的也是这 233 个数，可以存成参数快照再 `set_patch` 回去。
+
 **没有用户预设时，可以自己写一个 `.fxp`**（只限 64 位 VST2）：`anyaudio_vst {action:"preset", presetAction:"write", plugin:"<dll>", name:"srx piano 夜里", params:{"MASTER LEVEL":0.25}}` 会读出插件当前全部参数、改掉你点名的几项、写成标准 `.fxp` 并登记成同名预设。参数名写错会报 `"X" is not a parameter of …; closest names: …`，照它给的最近名字改。也有限度：`write` 只能动**参数表里有的东西**，插件窗格里的宏、页签、patch 选择仍然属于用户——那部分只能等用户在窗口里存 `.vstpreset` 再 `presetAction:"import"`。**别给 VST3 写 `.fxp`**，格式不通用。
 
 **已经存在的预设文件可以先找出来**：`anyaudio_vst {action:"preset", presetAction:"scan"}` 扫 `Documents/VST3 Presets`、`%APPDATA%/VST3 Presets`（可用 `ANYAUDIO_VST_PRESET_DIRS` 追加），按插件列名字；设置页「插件预设」把同一批文件**按插件分组**摆出来，每行给一个「导入」。同一插件下重名的文件导入时自动变成「名字 2」。文件名只是标签，真身是那个文件。

@@ -133,6 +133,51 @@ def handle_process(engine, processor, request, sample_rate):
     }
 
 
+def apply_state(processor, request, warnings):
+    """Load the preset the caller named, before anything that depends on it.
+
+    A .fxp carries the program, a .vstpreset the whole patch, and any other
+    file is handed to the plugin's own state reader. The plugin answers False
+    when it refuses a preset; that is a warning, not a failure, because the
+    notes can still be rendered with whatever the plugin already had.
+    """
+    state = request.get("state")
+    if not state:
+        return
+    state_path = state.get("path") if isinstance(state, dict) else str(state)
+    fmt = (state.get("format") if isinstance(state, dict) else "") or ""
+    if not state_path:
+        return
+    try:
+        with open(state_path, "rb") as handle:
+            head = handle.read(12)
+    except Exception:
+        head = b""
+    if head[:4] == b"CcnK" and head[8:12] == b"FBCh":
+        # Roland (and a few other) plugins wrap their whole bank in a VST2
+        # chunk the plugin's own window reads. dawdreamer's setChunk rejects it
+        # without an error, so say so instead of rendering the old patch and
+        # letting the caller believe the preset took.
+        warnings.append(
+            "state: " + state_path + " is a VST2 bank chunk (CcnK/FBCh), which the plugin "
+            "reads only in its own window; this render keeps the current patch. Save a single "
+            "program as .fxp from the plugin to apply it here, or set its parameters instead"
+        )
+        return
+    try:
+        if fmt == "fxp":
+            accepted = processor.load_preset(state_path)
+        elif fmt == "vstpreset":
+            accepted = processor.load_vst3_preset(state_path)
+        else:
+            processor.load_state(state_path)
+            accepted = True
+        if accepted is False:
+            warnings.append("state: the plugin refused " + state_path)
+    except Exception as error:
+        warnings.append("state: " + str(error)[:160])
+
+
 def describe(processor):
     entries = []
     try:
@@ -217,14 +262,17 @@ def main():
         if op == "patch":
             # The plugin's own current values, as the list a .fxp carries. A
             # caller that wants to write a preset starts from this and changes
-            # only the knobs it means to change.
+            # only the knobs it means to change. A named preset is loaded
+            # first, so the caller can see what that preset actually changed.
+            patch_warnings = []
+            apply_state(processor, request, patch_warnings)
             try:
                 raw = processor.get_patch() or []
                 patch = [[int(index), float(value)] for index, value in raw]
             except Exception as error:
                 emit({"ok": False, "kind": "patch", "error": str(error)[:300]})
                 continue
-            emit({"ok": True, "patch": patch, "count": len(patch)})
+            emit({"ok": True, "patch": patch, "count": len(patch), "warnings": patch_warnings})
             continue
 
         out = request.get("out")
@@ -241,23 +289,7 @@ def main():
         # the plugin's own window exposes, which are exactly the ones a score
         # cannot reach by name. Anything the caller then sets by name overrides
         # the file, so one value can be changed on top of a saved patch.
-        state = request.get("state")
-        if state:
-            state_path = state.get("path") if isinstance(state, dict) else str(state)
-            fmt = (state.get("format") if isinstance(state, dict) else "") or ""
-            if state_path:
-                try:
-                    if fmt == "fxp":
-                        accepted = processor.load_preset(state_path)
-                    elif fmt == "vstpreset":
-                        accepted = processor.load_vst3_preset(state_path)
-                    else:
-                        processor.load_state(state_path)
-                        accepted = True
-                    if accepted is False:
-                        warnings.append("state: the plugin refused " + state_path)
-                except Exception as error:
-                    warnings.append("state: " + str(error)[:160])
+        apply_state(processor, request, warnings)
         # Parameters are addressed by name because a plugin's index order is not
         # documented anywhere; a name this plugin does not have is reported, not
         # silently skipped.
