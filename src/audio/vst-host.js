@@ -18,6 +18,11 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_WORKER = resolve(here, '..', '..', 'engine', 'vst_worker.py')
+// The render path lives in vst3_worker.py — it is the one that understands
+// object notes, name-normalised parameters, host-exported containers and the
+// effect `process` op. vst_worker.py stays for probe/info/ping, whose replies
+// (name/vendor/category) this file still reads in its original shape.
+const VST3_RENDER_WORKER = resolve(here, '..', '..', 'engine', 'vst3_worker.py')
 // 64-bit VST2 .dll files need a different backend: pedalboard only reads VST3
 // bundles, while dawdreamer is a real VST2 host. Same protocol, second worker.
 const DEFAULT_VST2_WORKER = resolve(here, '..', '..', 'engine', 'vst2_worker.py')
@@ -57,6 +62,11 @@ export class VstHostError extends Error {
 export function vstPython() {
   const configured = process.env.ANYAUDIO_VST_PYTHON
   return configured && configured.trim() ? resolve(configured.trim()) : 'python'
+}
+
+/** The render worker that takes object notes and named parameters. */
+export function vst3RenderWorkerPath() {
+  return process.env.ANYAUDIO_VST3_WORKER || VST3_RENDER_WORKER
 }
 
 export function vstWorkerPath() {
@@ -430,7 +440,19 @@ export function runVstWorker(requests, { timeoutMs = LOAD_TIMEOUT_MS, python = v
         return
       }
       try {
-        resolvePromise(lines.map((line) => JSON.parse(line)))
+        // `{type:'ready'}` and `{type:'info'}` are progress lines, not answers;
+        // leaving them in the array made replies[0] a line without `ok`.
+        const parsed = []
+        for (const line of lines) {
+          try {
+            const item = JSON.parse(line)
+            if (item && item.type !== 'ready' && item.type !== 'info') parsed.push(item)
+          } catch (error) {
+            reject(new VstHostError(`could not parse the worker reply: ${error.message}`, { code: 'BAD_REPLY' }))
+            return
+          }
+        }
+        resolvePromise(parsed)
       } catch (error) {
         reject(new VstHostError(`could not parse the worker reply: ${error.message}`, { code: 'BAD_REPLY' }))
       }
@@ -464,12 +486,12 @@ export function runVst2Worker(requests, options = {}) {
  *  accepted too because it is what a score track usually carries. */
 function normalizeState(state) {
   if (!state) return undefined
-  if (typeof state === 'string') return state.trim() ? { path: state } : undefined
+  if (typeof state === 'string') return state.trim() ? { kind: 'state', path: state } : undefined
   if (typeof state !== 'object') return undefined
   const path = typeof state.path === 'string' ? state.path.trim() : ''
   if (!path) return undefined
   const format = typeof state.format === 'string' ? state.format.trim().toLowerCase() : ''
-  return format ? { path, format } : { path }
+  return format ? { kind: 'state', path, format } : { kind: 'state', path }
 }
 
 /** A VST2 plugin's name and parameter list, asked of the host that loads .dll
@@ -507,7 +529,8 @@ export async function renderVst2({ plugin, midiPath, params, state, durationSec,
     state: normalizeState(state),
     out,
   }
-  const [reply] = await runVst2Worker([request], { timeoutMs: timeoutMs ?? RENDER_TIMEOUT_MS })
+  const replies = await runVst2Worker([request], { timeoutMs: timeoutMs ?? RENDER_TIMEOUT_MS })
+  const reply = replies.find((item) => item && Object.prototype.hasOwnProperty.call(item, 'ok')) ?? replies[replies.length - 1]
   if (!reply?.ok) {
     throw new VstHostError(reply?.error ?? 'the plugin rendered nothing', { code: 'RENDER_FAILED', kind: reply?.kind ?? 'render' })
   }
@@ -601,15 +624,29 @@ export async function renderVst({ plugin, notes, controls, params, state, durati
   const request = {
     op: 'render',
     plugin,
-    notes,
+    // The worker takes objects (`{start, dur, pitch, vel}`), not the score's
+    // [startSec, durationSec, midi, velocity] tuples; sending tuples made every
+    // VST3 render fail with "第 1 个音符不是对象".
+    notes: notes.map((note) => ({
+      start: Number(note[0]) || 0,
+      dur: Math.max(0.001, Number(note[1]) || 0.001),
+      pitch: Math.round(Number(note[2])),
+      vel: Number.isFinite(Number(note[3])) ? Math.round(Number(note[3])) : 100,
+    })),
     durationSec: Number.isFinite(Number(durationSec)) ? Number(durationSec) : undefined,
     sampleRate,
     params: params && typeof params === 'object' ? params : undefined,
     controls: Array.isArray(controls) ? controls : undefined,
-    state: normalizeState(state),
+    // The worker's name for a preset is `preset`, not `state`; sending `state`
+    // made every score preset a no-op that reported success.
+    preset: normalizeState(state),
     out,
   }
-  const [reply] = await runVstWorker([request], { timeoutMs: timeoutMs ?? RENDER_TIMEOUT_MS })
+  const replies = await runVstWorker([request], { timeoutMs: timeoutMs ?? RENDER_TIMEOUT_MS, worker: vst3RenderWorkerPath() })
+  // The worker answers with a `ready` line first; the render result is the one
+  // that carries `ok`, so picking replies[0] made every render look like a
+  // silent failure with an empty message.
+  const reply = replies.find((item) => item && Object.prototype.hasOwnProperty.call(item, 'ok')) ?? replies[replies.length - 1]
   if (!reply?.ok) {
     throw new VstHostError(reply?.error ?? 'the plugin rendered nothing', { code: 'RENDER_FAILED', kind: reply?.kind ?? 'render' })
   }

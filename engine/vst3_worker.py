@@ -454,6 +454,15 @@ class PluginCache:
             entry["applied"] = {"kind": "file"}
             return
         state = read_preset_file(preset["path"])
+        # A host-exported .vstpreset is the plugin's whole state container
+        # ("VST3" + class id + chunks), which can go straight into preset_data.
+        # A vendor file of that shape holds a *document* instead, and splicing
+        # it is what apply_preset is for — but a container must not be spliced,
+        # it is already in the shape the plugin wants.
+        if state[:4] == b"VST3":
+            self._set_state(entry, state)
+            entry["applied"] = {"kind": "state"}
+            return
         try:
             merged = apply_preset(entry["defaultState"], state)
         except PresetError as exc:
@@ -551,7 +560,11 @@ def handle_render(cache, msg):
     out_raw = msg.get("out")
     if not isinstance(out_raw, str) or not out_raw.strip():
         raise WorkerError("param", "缺少 out：需要 WAV 输出路径")
+    # The score side sends `durationSec`; the protocol documents `duration`.
+    # Accept both, or every VST3 render fails on a field-name mismatch.
     duration = msg.get("duration")
+    if duration is None:
+        duration = msg.get("durationSec")
     if not _number(duration) or duration <= 0:
         raise WorkerError("param", "duration 必须是大于 0 的秒数")
     if duration > MAX_SECONDS:
@@ -571,6 +584,39 @@ def handle_render(cache, msg):
     path = resolve_plugin_path(plugin_raw)
     check_range(path, notes, keyswitches)
     plugin = cache.get(path, preset)
+    # Named parameters, in the plugin's own range. pedalboard's `parameters` is a
+    # read-only mapping, so the value goes in through setattr — assigning into the
+    # mapping raises and every preset would silently render the default patch.
+    raw_params = msg.get("params")
+    if isinstance(raw_params, dict) and raw_params:
+        # pedalboard exposes parameters under snake_case keys (`vcf_cutoff_freq`),
+        # while a score, the GUI host and the plugin itself speak display names
+        # (`VCF CUTOFF FREQ`). Build a lookup that accepts either spelling, and
+        # accept the case-insensitive match too — a silent miss here means every
+        # parameterised render quietly uses the default patch.
+        def normalize(name):
+            return str(name).strip().lower().replace("-", "_").replace(" ", "_")
+
+        lookup = {}
+        for name in plugin_parameters(plugin):
+            lookup[normalize(name)] = name
+        applied = []
+        for raw_name, value in raw_params.items():
+            key = normalize(raw_name)
+            target = lookup.get(key)
+            if target is None:
+                raise WorkerError(
+                    "param",
+                    f"插件没有参数 {raw_name!r}；可用名字例如 {', '.join(sorted(lookup)[:5])}",
+                )
+            try:
+                setattr(plugin, target, float(value))
+                applied.append(str(target))
+            except Exception as exc:
+                raise WorkerError("param", f"无法设置参数 {raw_name}={value}：{exc}")
+        if applied:
+            import sys as _sys
+            print(json.dumps({"type": "info", "applied": applied}, ensure_ascii=False), file=_sys.stderr, flush=True)
     audio = render_audio(plugin, notes, duration, ccs)
     peak = _peak(audio)
     if not np.isfinite(peak) or peak < SILENCE_PEAK:
@@ -706,7 +752,7 @@ def main(argv):
         except Exception as exc:
             traceback.print_exc()
             send({"type": "result", "id": msg.get("id"), "ok": False,
-                  "kind": "render", "error": str(exc) or exc.__class__.__name__})
+                  "kind": "render", "error": f"{exc.__class__.__name__}: {exc}"})
     return 0
 
 
