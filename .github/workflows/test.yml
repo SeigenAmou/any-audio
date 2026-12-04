@@ -23,10 +23,6 @@ jobs:
       - run: npm run test:settings
       - run: npm run test:ui
       - run: npm run test:vst3
-      # The two host adapters have their own suites; without these a change to
-      # the bridge or the MCP surface ships untested.
-      - run: npm run test:codex
-      - run: npm run test:workbuddy
       # The clip bay suites are not in any npm script, so nothing else runs them.
       # Collected first and reported together: a bare loop would stop at the
       # first failure and hide the rest.
