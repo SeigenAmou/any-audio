@@ -12,7 +12,7 @@
  * graph the moment it is applied — an effect you cannot hear while you turn it
  * is an effect you will get wrong.
  */
-import { h, S, Btn, NumberInput, Slider, Switch, C, Select } from '../ui.js'
+import { h, S, Btn, NumberInput, Slider, Switch, C, Select, TextInput } from '../ui.js'
 import { t } from '../i18n.js'
 import { FX_TYPES, MAX_EQ_BANDS, defaultFx, resolveFx } from '../../audio/fx.js'
 
@@ -24,6 +24,11 @@ const FX_LABELS = {
   delay: '延迟',
   duck: '侧链',
   pitch: '变速变调',
+  width: '宽度',
+  loudness: '响度',
+  multiband: '多段压缩',
+  vst: 'VST3 效果器',
+  vst2: 'VST2 效果器',
 }
 
 const FX_HINTS = {
@@ -34,6 +39,11 @@ const FX_HINTS = {
   delay: '回声；反馈决定衰减',
   duck: '旁白出现时压低这条',
   pitch: '变速/变调；与导出一致',
+  width: '中侧展宽；1 是原样',
+  loudness: '把整条总线拉到目标响度',
+  multiband: '低中高三段各自压缩',
+  vst: '插件在宿主的进程里渲染；渲染时生效',
+  vst2: '64 位 VST2 效果器；dawdreamer 承载',
 }
 
 const cellInput = { padding: '2px 5px', fontSize: 11, height: 22 }
@@ -172,6 +182,42 @@ function FxParams({ fx, onChange, tracks }) {
           onChange: (preservePitch) => set({ preservePitch }),
         }),
       )
+  case 'width':
+    return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+      sliderField(t('宽度'), fx.width, (width) => set({ width }), { min: 0, max: 2, step: 0.05 }),
+      h('span', { style: { fontSize: 9, color: C.muted } }, t('1 是原样，越大越宽')),
+    )
+  case 'loudness':
+    return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+      numberField(t('目标 LUFS'), fx.targetLufs, (targetLufs) => set({ targetLufs }), { step: '1', min: -40, max: -5 }),
+      h('span', { style: { fontSize: 9, color: C.muted } }, t('整条总线归一到这个响度')),
+    )
+  case 'multiband':
+    return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+      h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 } },
+        numberField(t('低频分界 Hz'), fx.lowHz, (lowHz) => set({ lowHz }), { step: '10' }),
+        numberField(t('高频分界 Hz'), fx.highHz, (highHz) => set({ highHz }), { step: '10' }),
+      ),
+      ...['low', 'mid', 'high'].map((band) => h('div', { key: band, style: { display: 'grid', gridTemplateColumns: '34px 1fr 1fr', gap: 3, alignItems: 'end' } },
+        h('span', { style: { fontSize: 9, color: C.muted } }, t({ low: '低', mid: '中', high: '高' }[band])),
+        numberField(t('阈值 dB'), fx[band]?.thresholdDb, (thresholdDb) => set({ [band]: { ...fx[band], thresholdDb } }), { step: '1' }),
+        numberField(t('比率'), fx[band]?.ratio, (ratio) => set({ [band]: { ...fx[band], ratio } }), { step: '0.5' }),
+      )),
+    )
+  case 'vst':
+  case 'vst2':
+    return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+      h('span', { style: { fontSize: 9, color: C.muted } }, t(fx.type === 'vst' ? '插件路径（.vst3）' : '插件路径（64 位 .dll）')),
+      h(TextInput, {
+        value: fx.plugin ?? '',
+        placeholder: fx.type === 'vst' ? 'C:\\Program Files\\Common Files\\VST3\\xxx.vst3' : 'D:\\VST2\\xxx.dll',
+        style: cellInput,
+        onChange: (plugin) => set({ plugin }),
+      }),
+      sliderField(t('混合'), fx.mix, (mix) => set({ mix })),
+      h('span', { style: { fontSize: 9, color: C.muted } }, t('参数在插件自己的窗口里调，或用 S1 指令改；渲染时生效')),
+    )
+
     default:
       return null
   }
@@ -217,7 +263,7 @@ export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHin
           value: '',
           options: [
             { value: '', label: t('+ 添加效果') },
-            ...FX_TYPES.map((type) => ({ value: type, label: t(FX_LABELS[type]) })),
+            ...FX_TYPES.map((type) => ({ value: type, label: t(FX_LABELS[type] ?? type) })),
           ],
           onChange: (type) => {
             if (!type) return

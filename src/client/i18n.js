@@ -765,6 +765,9 @@ export function t(key, ...args) {
  * panel. It resolves the language on every call instead (2026-11-10).
  */
 export function translate(lang, key, ...args) {
+  // A key that is not a string is a caller bug, not a person's sentence; fall
+  // back to the literal text instead of throwing inside a render.
+  if (typeof key !== 'string') return String(key ?? '')
   const template = lang === 'zh' ? key : (EN[key] ?? key)
   return template.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)] ?? ''))
 }
