@@ -9,7 +9,7 @@ const API = '/api/dsh-any-audio'
 
 export { API }
 
-export async function api(path, { method = 'GET', body } = {}) {
+async function request(path, method, body) {
   const response = await fetch(`${API}${path}`, {
     method,
     headers: {
@@ -26,4 +26,27 @@ export async function api(path, { method = 'GET', body } = {}) {
   }
   if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`)
   return data
+}
+
+/**
+ * The browser's network-layer refusal — "Failed to fetch" — is not an answer
+ * from this plugin: it means the connection was cut before a response arrived.
+ * A render job occupies the host for seconds at a time, and the page is often
+ * open across a reload, so one refusal is not something a person should be told
+ * about. A GET is retried once after a short pause; a write never is, because
+ * the first attempt may have landed.
+ */
+function networkRefusal(error) {
+  return error instanceof TypeError && /fetch|network/i.test(error.message)
+}
+
+export async function api(path, { method = 'GET', body } = {}) {
+  if (method !== 'GET') return request(path, method, body)
+  try {
+    return await request(path, method, body)
+  } catch (error) {
+    if (!networkRefusal(error)) throw error
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    return request(path, method, body)
+  }
 }
