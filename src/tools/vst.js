@@ -17,6 +17,7 @@ import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
 import { readConfig } from '../config.js'
 import { describeVst, isVst2Plugin, renderVst, renderVst2, scanVstLibrary, vstStatus } from '../audio/vst-host.js'
+import { classifyVstPlugins, kindOf, readVstKinds } from '../audio/vst-kinds.js'
 import { encodeMidiFile } from '../audio/midi-file.js'
 import { hostExportPreset, openHostEditor, vstHostStatus } from '../audio/vst-gui-host.js'
 import { cleanState, findPreset, importPreset, listPresets, presetDir, removePreset, resolveScorePresets, savePreset, scanPresetFiles, writeFxpPreset } from '../audio/vst-preset.js'
@@ -127,6 +128,7 @@ export const vstToolDefinition = finalizeTool({
       trackName: { type: 'string', description: 'Track for this render, default the plugin name (e.g. JUNO-106).' },
       startSec: { type: 'number', description: 'Where the clip starts on the project timeline, default 0.' },
       query: { type: 'string', description: 'With action "scan": only list plugins whose name or path contains this text.' },
+      probe: { type: 'boolean', description: 'With action "scan": load each plugin once to learn whether it is an instrument or an effect, and cache the answer (slow the first time, instant afterwards).' },
       output: { type: 'string', description: 'Optional extra copy at this path.' },
       preset: { type: 'string', description: 'A saved patch name (from action "preset"). With action "render" it supplies the plugin path and the parameter values, so "plugin" and "params" can be left out.' },
       presetAction: { type: 'string', enum: ['save', 'list', 'show', 'remove', 'import', 'scan', 'write'], description: 'With action "preset": what to do with the saved patches. Default "list". "import" registers a preset file the plugin itself wrote (.vstpreset, .fxp, .fxb) — the way to reach knobs the plugin keeps out of its parameter list.' },
@@ -188,7 +190,7 @@ export const vstToolDefinition = finalizeTool({
         const rows = (value.plugins ?? []).map((entry) => {
           const tags = [
             entry.format === 'vst2' ? 'VST2' : entry.format === 'vst3' ? 'VST3' : null,
-            entry.category === 'instrument' ? 'synth' : entry.category === 'effect' ? 'effect' : null,
+            entry.kind === 'instrument' ? 'instrument' : entry.kind === 'effect' ? 'effect' : null,
             entry.vendor || null,
           ].filter(Boolean)
           return `- ${entry.name}${tags.length ? ` [${tags.join(' · ')}]` : ''} — ${entry.path}`
@@ -485,14 +487,28 @@ export const vstToolDefinition = finalizeTool({
       const limit = Number.isFinite(limitArg) && limitArg > 0 ? Math.min(Math.floor(limitArg), 500) : 60
       const { config } = await readConfig()
       const library = scanVstLibrary(config.sources?.vstDirs ?? [])
-      const all = library.plugins.map((entry) => ({
-        name: friendlyName(entry.path),
-        path: entry.path,
-        bytes: entry.bytes,
-        format: entry.format,
-        ...(entry.vendor ? { vendor: entry.vendor } : {}),
-        ...(entry.category ? { category: entry.category } : {}),
-      }))
+      const kinds = await readVstKinds()
+      let probeInfo = null
+      if (args.probe) {
+        // Loading a plugin is the only way to learn whether it is an instrument
+        // or an effect; do it once for the VST3 set and cache the answer.
+        const vst3Paths = library.plugins.filter((entry) => entry.format === 'vst3').map((entry) => entry.path)
+        const classified = await classifyVstPlugins(vst3Paths)
+        for (const [key, value] of Object.entries(classified.kinds)) kinds[key] = value
+        probeInfo = { total: vst3Paths.length, probed: classified.probed, failed: classified.failed, pending: classified.pending }
+      }
+      const all = library.plugins.map((entry) => {
+        const kind = kindOf(kinds, entry.path)
+        return {
+          name: friendlyName(entry.path),
+          path: entry.path,
+          bytes: entry.bytes,
+          format: entry.format,
+          ...(entry.vendor ? { vendor: entry.vendor } : {}),
+          ...(kind ? { kind } : {}),
+          ...(entry.category ? { category: entry.category } : {}),
+        }
+      })
       const matched = query
         ? all.filter((entry) => entry.path.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query))
         : all
@@ -509,6 +525,7 @@ export const vstToolDefinition = finalizeTool({
         dirs: library.dirs,
         count: matched.length,
         plugins: matched.slice(0, limit),
+        ...(probeInfo ? { probe: probeInfo } : {}),
         ...(library.legacy32.length
           ? { legacy32: library.legacy32.slice(0, 20), legacy32Note: 'these are 32-bit VST2 plugins; a 64-bit host cannot load them, so they are listed but not playable until a bridge turns them into 64-bit plugins' }
           : {}),

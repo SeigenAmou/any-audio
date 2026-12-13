@@ -12,7 +12,8 @@
  * graph the moment it is applied — an effect you cannot hear while you turn it
  * is an effect you will get wrong.
  */
-import { h, S, Btn, NumberInput, Slider, Switch, C, Select, TextInput } from '../ui.js'
+import { h, useEffect, useState, S, Btn, NumberInput, Slider, Switch, C, Select, TextInput } from '../ui.js'
+import { api } from '../api.js'
 import { t } from '../i18n.js'
 import { FX_TYPES, MAX_EQ_BANDS, defaultFx, resolveFx } from '../../audio/fx.js'
 
@@ -74,7 +75,7 @@ function sliderField(label, value, onChange, { min = 0, max = 1, step = 0.01 } =
 }
 
 /** One effect's parameters, laid out compactly enough for a 220px column. */
-function FxParams({ fx, onChange, tracks }) {
+function FxParams({ fx, onChange, tracks, vstEffects }) {
   const set = (patch) => onChange({ ...fx, ...patch })
   switch (fx.type) {
     case 'eq': {
@@ -206,7 +207,19 @@ function FxParams({ fx, onChange, tracks }) {
     )
   case 'vst':
   case 'vst2':
+    const effects = fx.type === 'vst' && Array.isArray(vstEffects) ? vstEffects : []
+    const options = [
+      { value: '', label: t('选择效果器…') },
+      ...effects.map((row) => ({ value: row.path, label: row.vendor ? row.name + ' · ' + row.vendor : row.name })),
+    ]
     return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+      effects.length > 1
+        ? h(Select, {
+          value: fx.plugin && effects.some((row) => row.path === fx.plugin) ? fx.plugin : '',
+          options,
+          onChange: (plugin) => set({ plugin }),
+        })
+        : null,
       h('span', { style: { fontSize: 9, color: C.muted } }, t(fx.type === 'vst' ? '插件路径（.vst3）' : '插件路径（64 位 .dll）')),
       h(TextInput, {
         value: fx.plugin ?? '',
@@ -230,8 +243,23 @@ function FxParams({ fx, onChange, tracks }) {
  * used for the title; `onChange` receives the whole new chain, so every mutation
  * is one history entry.
  */
-export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHint }) {
+/** Effects known to the probe, so attaching one is a choice, not a path. */
+function useVstEffects() {
+  const [effects, setEffects] = useState([])
+  useEffect(() => {
+    let alive = true
+    api('/vst3/effects')
+      .then((data) => { if (alive) setEffects(Array.isArray(data?.effects) ? data.effects : []) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
+  return effects
+}
+
+export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHint, vstEffects }) {
   const list = Array.isArray(chain) ? chain : []
+  const knownEffects = useVstEffects()
+  const effectList = Array.isArray(vstEffects) ? vstEffects : knownEffects
   const title = level === 'master' ? t('总线效果') : level === 'track' ? t('轨道效果') : t('片段效果')
 
   const move = (index, delta) => {
@@ -297,6 +325,7 @@ export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHin
         h(FxParams, {
           fx,
           tracks,
+          vstEffects: effectList,
           onChange: (next) => {
             const copy = list.slice()
             copy[index] = next

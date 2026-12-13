@@ -33,6 +33,7 @@ import { learnStyleCard, listStyleCards, removeStyleCard } from '../tools/style.
 import { mergedCatalog, timbresFromPrograms } from '../audio/vst3-catalog.js'
 import { runVst3Install, vst3Root, vst3Status } from '../audio/vst3-install.js'
 import { recognizeVst3 } from '../audio/vst3-known.js'
+import { readVstKinds } from '../audio/vst-kinds.js'
 import { createVst3Process } from '../audio/vst3-process.js'
 import { configPath, readConfig, resetConfig, updateConfig } from '../config.js'
 import { findFfmpeg, resolveOutputPath, runFfmpeg, scratchPath } from '../tools/shared.js'
@@ -763,6 +764,24 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
     return { ok: true, job: publicJob(job), reused: false, root: vst3Root() }
   }
 
+  /**
+   * Effects already classified as such by anyaudio_vst's probe are offered as a
+   * list, so attaching one to a clip or the bus is a choice rather than a path
+   * typed from memory. The list is whatever the probe cache holds: plugins that
+   * have never been opened are not guessed at.
+   */
+  async function vst3EffectsRoute() {
+    const kinds = await readVstKinds()
+    const effects = []
+    for (const [key, meta] of Object.entries(kinds)) {
+      if (meta?.kind !== 'effect') continue
+      if (!key.endsWith('.vst3')) continue
+      effects.push({ path: key, name: meta.name ?? '', vendor: meta.vendor ?? '' })
+    }
+    effects.sort((a, b) => a.name.localeCompare(b.name))
+    return { ok: true, effects }
+  }
+
   async function vst3ScanRoute(body) {
     const requested = typeof body.dir === 'string' && body.dir.trim() ? body.dir.trim() : VST3_SCAN_DIR
     let info
@@ -1414,6 +1433,7 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       if (path === `${PREFIX}/sources/preview`) return json(res, 200, await previewSource(body))
       if (path === `${PREFIX}/vst3/install`) return json(res, 200, await vst3InstallRoute())
       if (path === `${PREFIX}/vst3/scan`) return json(res, 200, await vst3ScanRoute(body))
+      if (path === `${PREFIX}/vst3/effects`) return json(res, 200, await vst3EffectsRoute())
       if (path === `${PREFIX}/vst3/add`) return json(res, 200, await vst3AddRoute(body))
       if (path === `${PREFIX}/vst3/remove`) return json(res, 200, await vst3RemoveRoute(body))
       if (path === `${PREFIX}/vst3/test`) return json(res, 200, await vst3TestRoute(body))
