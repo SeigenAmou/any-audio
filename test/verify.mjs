@@ -2759,6 +2759,10 @@ await test('the bus measures loudness against the spec', async () => {
   }
   const measured = integratedLoudness(tone(), 48000)
   assert(measured > -14.6 && measured < -13, `a 0.3 sine at 1 kHz should sit near -13.5 LUFS, got ${measured.toFixed(2)}`)
+  // BS.1770 sums channel powers; the same tone on both channels is 3 dB louder.
+  const both = tone()[0]
+  const stereo = integratedLoudness([both, both.slice()], 48000)
+  assert(stereo > measured + 2.5 && stereo < measured + 3.6, `two channels at the same level should be 3 dB louder, got ${stereo.toFixed(2)} vs ${measured.toFixed(2)}`)
   const quiet = applyFxChain(tone(), 48000, [{ type: 'loudness', targetLufs: -20 }])
   const after = integratedLoudness(quiet, 48000)
   assert(Math.abs(after + 20) < 0.2, `target -20 LUFS should land there, got ${after.toFixed(2)}`)

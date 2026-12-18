@@ -32,6 +32,13 @@
 > - **A separate "Plugins & sources" page** in settings, with a per-plugin preset list.
 > - **Hardware takes line themselves up** — every `hw` render starts with a measuring note, so the recording is cut where the sound actually began instead of trusting a hand-measured latency. A kit that lacks a key now slides that hit to the nearest key it does have and says so.
 > - **Clear failures** — an input that delivers no frames, or a plugin that writes an empty take, is named as such instead of surfacing as `missing or empty data chunk`.
+> - **A real effect chain** — every clip and the master can carry one: EQ, compressor, limiter, reverb, delay, ducking, pitch, stereo width (mid/side), loudness normalised to a BS.1770 LUFS target and three-band compression. A chain holds up to 24 effects, and a VST3 effect can sit on a clip or on the master bus.
+> - **Concert pitch** — `score.tuningHz` (380–500 Hz) renders the whole mix at 432 Hz or any other pitch.
+> - **Scores on the timeline** — a music render freezes the score it came from next to the material, so the clip draws notes instead of a waveform, and double-click opens the whole roll with pitch names, bar numbers and a playhead. Times can be written as bars (`startBar: "3:1"`), and a `.mid` file's own tempo map is honoured.
+> - **Another process can be a part** — a score track can name a provider that speaks the source protocol (`describe` / `render`, v1; see `docs/source-protocol.md`).
+> - **Two interface levels** — *professional mode* adds the bus fader and the bus effect editor; *full control* adds the render peak, loudness normalisation and the per-track voice card. Settings → AnyAudio also holds the data directory (`ANYAUDIO_HOME` overrides it).
+> - **Style cards from real MIDI** — the Style tab can learn a style card from a `.mid` file; the orchestration tables moved there.
+> - **Native plugin windows and presets through a host** — a host helper opens the plugin's own window, exports a preset from it, or writes a `.vstpreset` from named parameters. A plugin scan tells instruments from effects, and the effect list offers only effects.
 
 ---
 
@@ -285,7 +292,7 @@ Measured speed: a three-minute song takes about 247 s on CPU and about 28.5 s on
 
 - **Project size caps** — a project is at most 15 minutes long and 20 tracks wide; going past either is an error.
 - **Audio only, for now** — a video can sit in the project as a reference picture, but this version does not trim, join or transition it.
-- **Tracks hold finished audio** — every clip on the timeline is an already-rendered wav/mp3 that can be auditioned on its own; MIDI, scores and parameters never go on the timeline.
+- **Tracks hold finished audio** — every clip on the timeline is an already-rendered wav/mp3 that can be auditioned on its own. A music clip also keeps a read-only copy of its score for the roll, and a sing part's score can be edited in the roll, but the timeline still plays rendered audio.
 - **SoundFont and hosted plugins only** — VST3 and 64-bit VST2 can be rendered; no SFZ, and sources that need a dedicated container such as Kontakt are out of scope for this version.
 - **32-bit plugins need a bridge** — they are listed (with the PE header read, not guessed) but a 64-bit host cannot load them. A bridge such as jBridge produces a 64-bit forwarding `.dll`; point the scan at that folder and it behaves like any other 64-bit VST2.
 - **Multi-output plugins are read from their main output** — a plugin that declares several stereo outputs renders its first pair; routing individual outputs to separate tracks is not exposed yet.

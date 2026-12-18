@@ -725,13 +725,13 @@ export function integratedLoudness(channels, sampleRate = 48000) {
     for (const channel of weighted) {
       for (let i = start; i < start + block; i += 1) sum += channel[i] * channel[i]
     }
-    const mean = sum / (block * channels.length)
+    const mean = sum / block
     blocks.push(-0.691 + 10 * Math.log10(Math.max(mean, 1e-12)))
   }
   if (blocks.length === 0) {
     let sum = 0
     for (const channel of weighted) for (let i = 0; i < channel.length; i += 1) sum += channel[i] * channel[i]
-    const mean = sum / (frames * channels.length)
+    const mean = sum / frames
     return -0.691 + 10 * Math.log10(Math.max(mean, 1e-12))
   }
   const absolute = blocks.filter((lufs) => lufs > -70)
