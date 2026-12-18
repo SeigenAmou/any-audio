@@ -11,6 +11,8 @@ An agent-driven audio production toolkit for music, sound effects, narration, an
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](https://github.com/cloudoyx/any-audio/blob/main/LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933.svg)](https://nodejs.org)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-4b6bfb.svg)](#安装)
+[![WorkBuddy plugin](https://img.shields.io/badge/WorkBuddy-plugin-22c55e.svg)](#安装)
+[![Codex plugin](https://img.shields.io/badge/Codex-plugin-8b5cf6.svg)](#安装)
 [![Status](https://img.shields.io/badge/status-early%20release-orange.svg)](#已知限制)
 
 [先听为快](#先听为快) · [剪辑台](#剪辑台) · [安装](#安装) · [音源](#音源) · [语音-tts](#语音-tts) · [唱歌](#唱歌) · [English](README.md)
@@ -105,9 +107,13 @@ B 版人声情绪和节奏更贴合场景，音效更真实，细节更多。
 
 人和 Agent 在同一条时间轴上协作：选中一段点「添加到对话」，那段就变成一句引用，在它后面写你要怎么改，Agent 就知道你说的是哪儿；反过来也可以先自己调一个片段当样板，试听满意了，再让 Agent 照这个批量改其他片段。
 
-每条音源轨道都可以导出成 MIDI 文件，一轨一个，拿到 Cubase、Reaper 这类工作站里打开，换音源或者接着精修都行。
+每条音源轨道都可以导出成 MIDI 文件，一轨一个，拿到 Cubase、Reaper 这类工作站里打开，换音源或者接着精修都行。整个工程也可以一键导出成 REAPER 工程文件（`.rpp`）：轨道、片段位置、音量、声像、淡入淡出都在，音源和效果器不跟过去，进了 REAPER 自己挂。
 
 ## 安装
+
+AnyAudio 同时提供 DSH、WorkBuddy 与 Codex 三个宿主版本，按你在用的那个装。
+
+### DSH
 
 需要 Node.js 22.19+（22.x）或 24+（DSH 运行时自带）；ffmpeg 只在生成语音和封装视频时需要。
 
@@ -125,6 +131,26 @@ dsh plugin --profile desktop add dsh-any-audio
 - 音效包用 BaseSFX（237 条真实录音，约 161 MB）
 - TTS 引擎用 Edge（也可选 MiMo-TTS，现阶段免费）
 - 唱歌声库用绮萱（甜美女声，约 401 MB）
+
+### WorkBuddy
+
+1. 打开 WorkBuddy：专家·技能·连接器 → 技能 → 套件
+2. 点「+」，填 `cloudoyx/any-audio-workbuddy`，提交
+3. 找到 anyaudio，点右边的「+」安装
+
+更新：点装着 anyaudio 的那个名字旁边的「...」→ 刷新
+
+### Codex
+
+1. 打开 ChatGPT 桌面端 → **自定义 → 插件**
+2. 右上角 **添加 → 添加插件市场**
+3. 来源填 `cloudoyx/any-audio-codex`，其余留空，点 **添加市场**
+4. 找到 AnyAudio，点安装
+5. 重启 ChatGPT
+
+Codex 自带 Node 运行时，不需要另外安装。
+
+更新：重走第 2–3 步，再点一次安装，然后重启。
 
 ## 快速开始
 
@@ -225,13 +251,15 @@ MiMo 与 DeepSeek 都是手动选项：保存 Key 或登录账号都不会自动
 
 唱歌工具按音符和歌词在本机合成真实人声，作为单独一条人声轨进剪辑台——能试听、调音量、逐句重生成。Agent 遇到唱歌需求时自动调用，无需点名工具。
 
+歌词支持中文和英文。英文整词查声库自带的英文词典，一个词唱一个音节；声库没有英文词典时，英文歌词会明确报错，不会静默哑掉。
+
 ### 安装唱歌环境
 
 1. **第一步：装运行环境。** 打开「设置 → AnyAudio → 唱歌 → 安装唱歌环境」，装好运行环境和声码器。
 2. **第二步：下载声库包。** 从 GitHub 或百度网盘、夸克网盘下载官方声库 zip，三处是同一个原包。
 3. **第三步：安装声库。** 回到设置页，填入本地 zip 完整路径并安装。
 
-npm 包里不带这些东西，首次使用需下载安装。
+安装包不带这些东西，首次使用需下载安装。
 
 ### 显卡加速（可选增强）
 
@@ -253,6 +281,7 @@ npm 包里不带这些东西，首次使用需下载安装。
 - **中国乐器是 GM 近似**：`guzheng` 映射 Koto、`dizi` 映射 Flute、`erhu` 映射 Fiddle；专用音源会更好。
 - **唱歌音质由声库和调教决定**：插件只提供安装渠道、接口和使用方式。
 - **唱歌只保证绮萱声库**基本可用；其它声库接口开放但不保证加载与效果，需自行调教排查。
+- **英文歌词不支持连音拖腔**：一个英文词占多个音符时，首音会静音、音高会漂；中文同结构正常。英文先按「一个音节一个音符」用。
 
 ## 支持项目
 

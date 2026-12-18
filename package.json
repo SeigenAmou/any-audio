@@ -1,6 +1,6 @@
 {
   "name": "dsh-any-audio",
-  "version": "0.5.2",
+  "version": "0.7.2",
   "description": "An agent audio studio for DeepSeek Harness: compose, narrate, add effects, mix, fine-tune every track on a timeline.",
   "type": "module",
   "main": "src/index.js",
@@ -27,6 +27,21 @@
     "test/client-bundle.mjs",
     "test/settings.mjs",
     "test/settings-ui.mjs",
+    "test/ears-install.mjs",
+    "test/ears-process.mjs",
+    "test/ears-engine.mjs",
+    "test/ears-tool.mjs",
+    "test/ears-routes.mjs",
+    "test/ears-settings.mjs",
+    "test/ears-real.mjs",
+    "test/ears_engine.py",
+    "test/fixtures/fake-ears-worker.mjs",
+    "engine/ears_common.py",
+    "engine/ears_sep.py",
+    "engine/ears_game.py",
+    "engine/ears_words.py",
+    "engine/ears_score.py",
+    "engine/ears_worker.py",
     "README.md",
     "README.zh-CN.md",
     "LICENSE",
@@ -52,7 +67,7 @@
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.2.2-rc.1"
+    "dsh": ">=0.2.2-rc.3 <0.4.0"
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
@@ -63,6 +78,8 @@
     "test:client": "node test/client-bundle.mjs",
     "test:settings": "node test/settings.mjs",
     "test:ui": "node test/settings-ui.mjs",
+    "test:ears": "node test/ears-install.mjs && node test/ears-process.mjs && node test/ears-engine.mjs && node test/ears-tool.mjs && node test/ears-routes.mjs && node test/ears-settings.mjs",
+    "test:ears:real": "node test/ears-real.mjs",
     "test:vst3": "node test/vst3-catalog.mjs && node test/vst3-presets.mjs && node test/vst3-process.mjs && node test/vst3-mixed.mjs && node test/vst3-source-tiers.mjs && node test/vst3-scan.mjs && node test/vst3-install.mjs"
   },
   "dependencies": {
@@ -85,6 +102,8 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

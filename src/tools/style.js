@@ -251,5 +251,5 @@ export async function removeStyleCard(id) {
 }
 
 export function registerStyleTool(ctx) {
-  ctx.tools.register(styleToolDefinition)
+  return ctx.tools.register(styleToolDefinition)
 }

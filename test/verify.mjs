@@ -61,7 +61,7 @@ registerAllTools({
   tools: { register: (definition) => tools.set(definition.name, definition) },
   logger: { info: () => {} },
   get: () => undefined,
-})
+}, () => {}, { switches: false })
 const { createProject, readProject } = await import('../src/project/store.js')
 
 /** A project holding one score snapshot; `materials` stems share it, the way a
@@ -745,7 +745,7 @@ await test('muxing keeps the video length when the audio is shorter or longer', 
 })
 
 await test('tool definitions are complete and discoverable', async () => {
-  assert(tools.size === 11, `expected 11 tools, got ${tools.size}: ${[...tools.keys()].join(', ')}`)
+  assert(tools.size === 12, `expected 12 tools, got ${tools.size}: ${[...tools.keys()].join(', ')}`)
   for (const definition of tools.values()) {
     assert(typeof definition.name === 'string' && definition.name.startsWith('anyaudio_'), `bad tool name ${definition.name}`)
     assert(definition.description.length > 80, `${definition.name} needs a descriptive description`)
@@ -1060,20 +1060,25 @@ await test('the runtime skill declares a string source for the dsh-skill contrac
 await test('the system prompt keeps the rules that decide whether a project survives', async () => {
   // The skill is only loaded when the agent thinks to load it. In the session
   // that prompted this, `skill` was called zero times in a whole build — so
-  // everything that lived only in `anyaudio-clipbay.md` was invisible, and one
+  // everything that lived only in `anyaudio.md` was invisible, and one
   // narrator ended up spread across eleven tracks. The rules that change whether
   // the deliverable is still editable therefore have to be in the prompt itself,
   // which is injected every turn.
   const { apply } = await import('../src/index.js')
   let text = null
+  let section = null
   const ctx = {
-    get: (id) => (id === 'systemPrompt' ? { section: (value) => { text = value.text } } : undefined),
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
     tools: { register: () => {} },
     logger: { info: () => {} },
   }
   apply(ctx, { routes: false })
-  for (let attempt = 0; attempt < 40 && !text; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
-  assert(text, 'the prompt section was not registered')
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  // No `await`: the harness reads `section.text(context)` synchronously during
+  // request assembly. See the "prompt section text is synchronous" test.
+  text = section.text({})
+  assert(text, 'the prompt text was not produced')
 
   // One assertion per rule, so deleting a rule fails here rather than showing up
   // as a bad project three turns later.
@@ -1088,20 +1093,55 @@ await test('the system prompt keeps the rules that decide whether a project surv
   assert(!/one track per narration line/i.test(text), 'the old wording that caused this must not come back')
 })
 
+await test('the prompt section text is synchronous, because the harness never awaits it', async () => {
+  // This is the regression that broke every conversation once: DSH calls a
+  // section's `text` function during request assembly and uses the return value
+  // immediately (`typeof text === "function" ? text(context) : text`, then
+  // `text.indexOf("{{")`). An async function returns a Promise, so that scan
+  // throws and the whole turn fails — for old sessions too, not just new ones.
+  //
+  // Every other prompt test calls `await section.text({})`, which happily awaits
+  // a Promise and therefore cannot catch this. Assert the contract directly.
+  const { apply } = await import('../src/index.js')
+  let section = null
+  const ctx = {
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
+    tools: { register: () => {} },
+    logger: { info: () => {} },
+  }
+  apply(ctx, { routes: false })
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  assert(typeof section.text === 'function', 'the prompt text is a function, so it can follow the tool switches')
+
+  // Call it exactly the way the harness does: no await.
+  const text = section.text({})
+  assert(!(text instanceof Promise), 'section.text must not return a Promise: the harness uses the value directly')
+  assert(typeof text === 'string' && text.length > 0, 'section.text must return the prompt string itself')
+  // The failure this guards against is `text.indexOf is not a function`.
+  assert(typeof text.indexOf === 'function', 'the returned value must be a string the harness can scan')
+  text.indexOf('{{')
+})
+
 await test('the prompt says rebalancing is a clip field, not a second render', async () => {
   // Improvement plan 03, I-42. The "render four times" loop was not the Agent
   // being careless: the guidance told it that per-track gainDb was the balance
   // knob, and the only way to change that was to render the score again.
   const { apply } = await import('../src/index.js')
   let text = null
+  let section = null
   const ctx = {
-    get: (id) => (id === 'systemPrompt' ? { section: (value) => { text = value.text } } : undefined),
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
     tools: { register: () => {} },
     logger: { info: () => {} },
   }
   apply(ctx, { routes: false })
-  for (let attempt = 0; attempt < 40 && !text; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
-  assert(text, 'the prompt section was not registered')
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  // No `await`: the harness reads `section.text(context)` synchronously during
+  // request assembly. See the "prompt section text is synchronous" test.
+  text = section.text({})
+  assert(text, 'the prompt text was not produced')
   assert(/change the balance with clip gain/i.test(text), 'the rule has to be stated, not implied')
   assert(/not by rendering the material again/i.test(text), 'and it has to name the wrong path it replaces')
   assert(/re-generating a whole score/i.test(text), 'including the exact waste it is meant to stop')
@@ -1123,23 +1163,19 @@ await test('the music tool no longer sells the old balance story', async () => {
 await test('no document still calls a track a fader', async () => {
   // A track is a grouping now (I-41). "一条轨就是一个推子" was true for one round
   // and would send the next Agent looking for a control that no longer exists.
-  for (const rel of ['src/skills/anyaudio-clipbay.md', 'src/skills/anyaudio-scoring.md']) {
-    const text = await readFile(join(repoRoot, rel), 'utf8')
-    assert(!/一条轨就是一个推子/.test(text), `${rel} still calls a track a fader`)
-    assert(!/用那条轨道的 `?gainDb`? 修/.test(text), `${rel} still sends the Agent to the score's gainDb`)
-  }
-  const scoring = await readFile(join(repoRoot, 'src', 'skills', 'anyaudio-scoring.md'), 'utf8')
-  assert(/改片段增益|改\*\*片段增益\*\*/.test(scoring), 'the skill has to name clip gain as the way to rebalance')
-  assert(/为了调音量把整首曲子重新生成/.test(scoring), 'and the anti-pattern has to be written down somewhere')
+  const guide = await readFile(join(repoRoot, 'src', 'skills', 'anyaudio.md'), 'utf8')
+  assert(!/一条轨就是一个推子|用那条轨道的 `?gainDb`? 修|volumeDb/.test(guide))
+  assert(/改片段增益/.test(guide), 'rebalance at clip level')
+  assert(/为了调音量把整首曲子重新生成/.test(guide), 'avoid regenerating for a level change')
 })
 
-await test('creating a project points at the clip bay skill', async () => {
+await test('creating a project points at the unified skill', async () => {
   // B of the same fix: a file listed in the catalog does not tell an agent when
   // to open it, but a sentence in the reply it is already reading does.
   const result = await tools.get('anyaudio_project').execute({ mode: 'create', name: '提示用工程' }, { agent: { workspaceRoot: repoRoot } })
   const rendered = tools.get('anyaudio_project').output.render({ mode: 'create' }, result)
   const text = rendered.map((block) => block.text ?? '').join('\n')
-  assert(/anyaudio-clipbay/.test(text), 'the reply has to name the skill')
+  assert(/"anyaudio" skill/.test(text), 'the reply has to name the skill')
   assert(/never/i.test(text) || /do not/i.test(text), 'and say what not to do')
   assert(!/give each generated file its own track/i.test(text), 'the sentence that split one narrator across eleven tracks must not come back')
   await rm(join(repoRoot, '.anyaudio', 'projects', result.projectId), { recursive: true, force: true })
@@ -2352,6 +2388,79 @@ await test('a drum kit answers the nearest key it actually has', async () => {
   assert(moves.length === 1, `expected one move, got ${moves.length}`)
   assert(track.notes[0].midi !== 48, 'the note was moved to a key the kit has')
   assert(track.events.some((event) => event.type === 'on' && event.note === track.notes[0].midi), 'the events moved with the notes')
+
+})
+
+await test('a switched-off tool leaves the registry instead of carrying a condition', async () => {
+  const { updateConfig } = await import('../src/config.js')
+  const registered = new Map()
+  const registry = registerAllTools({
+    get: () => undefined,
+    logger: { info: () => {} },
+    tools: { register: (definition) => { registered.set(definition.name, definition); return () => registered.delete(definition.name) } },
+  }, () => {})
+  assert(registered.has('anyaudio_music') && registered.has('anyaudio_sing'), 'every enabled tool starts registered')
+
+  await updateConfig({ tools: { sing: false } })
+  registry.sync()
+  assert(!registered.has('anyaudio_sing'), 'a switched-off tool must leave the registry')
+  assert(registered.has('anyaudio_music'), 'other tools stay registered')
+  // The project carries no switch: the tools that need a projectId break if it
+  // can ever disappear.
+  assert(registered.has('anyaudio_project'), 'project has no switch and must never disappear')
+
+  // The prompt must shrink in step with the tool list.
+  const { apply } = await import('../src/index.js')
+  let section = null
+  apply({ get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined), tools: { register: () => () => {} }, logger: { info: () => {} } }, { routes: false, skill: false, timeline: false })
+  // Synchronous call, the way the harness reads it (see the dedicated test).
+  const text = section.text({})
+  assert(!(text instanceof Promise), 'section.text must not return a Promise')
+  assert(!/- anyaudio_sing —/.test(text), 'the singing prompt must disappear with its switch')
+  assert(/- anyaudio_music —/.test(text), 'other tools keep their prompts')
+
+  await updateConfig({ tools: { sing: true } })
+  registry.sync()
+  assert(registered.has('anyaudio_sing'), 'the tool returns when the switch is on again')
+  registry.dispose()
+  assert(registered.size === 0, 'dispose empties the registry')
+})
+
+await test('a failed config read keeps every tool registered', async () => {
+  const previous = process.env.ANYAUDIO_CONFIG
+  process.env.ANYAUDIO_CONFIG = join(tmpDir, 'missing-dir', 'config.json')
+  try {
+    const registered = new Set()
+    const registry = registerAllTools({
+      get: () => undefined,
+      logger: { info: () => {} },
+      tools: { register: (definition) => { registered.add(definition.name); return () => registered.delete(definition.name) } },
+    }, () => {})
+    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources', 'anyaudio_ears', 'anyaudio_project']) {
+      assert(registered.has(name), `${name} must fail open when config cannot be read`)
+    }
+    registry.dispose()
+  } finally {
+    process.env.ANYAUDIO_CONFIG = previous
+  }
+})
+
+await test('a settings write re-syncs the registry without a restart', async () => {
+  const { apply } = await import('../src/index.js')
+  const { updateConfig } = await import('../src/config.js')
+  const registered = new Set()
+  apply({
+    get: () => undefined,
+    logger: { info: () => {} },
+    effect: (run) => { run() },
+    tools: { register: (definition) => { registered.add(definition.name); return () => registered.delete(definition.name) } },
+  }, { skill: false, prompt: false, routes: false, timeline: false })
+  assert(registered.has('anyaudio_sing'), 'the tool starts registered')
+  await updateConfig({ tools: { sing: false } })
+  assert(!registered.has('anyaudio_sing'), 'the config write itself removes the tool')
+  await updateConfig({ tools: { sing: true } })
+  assert(registered.has('anyaudio_sing'), 'and the next write puts it back')
+  assert(registered.has('anyaudio_project'), 'project is untouched by switches')
 })
 
 if (!hadAnyAudioDir) {

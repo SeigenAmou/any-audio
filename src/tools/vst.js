@@ -691,5 +691,5 @@ export const vstToolDefinition = finalizeTool({
 })
 
 export function registerVstTool(ctx) {
-  ctx.tools.register(vstToolDefinition)
+  return ctx.tools.register(vstToolDefinition)
 }

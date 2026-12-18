@@ -17,6 +17,7 @@ import { conformChannels, parseWav, resample } from '../audio/wav.js'
 import { MATERIALS_DIR, SOURCES_DIR, VIDEO_DIR, newMaterialId, projectDir, resolveInside } from './paths.js'
 import { readProject, saveProject } from './store.js'
 import { registerMaterial } from './materials.js'
+import { normalizeScore } from './score.js'
 import { nowIso } from './schema.js'
 
 export const IMPORT_SAMPLE_RATE = 48000
@@ -287,7 +288,7 @@ export async function importFile(workspaceRoot, projectId, sourcePath, { findFfm
  * internal format). The caller supplies the creation snapshot contents.
  */
 export async function importGeneratedMaterial(workspaceRoot, projectId, {
-  sourcePath, kind, snapshotKind, snapshot, tool, label, peakDb, rmsDb, origin,
+  sourcePath, kind, snapshotKind, snapshot, score, tool, label, peakDb, rmsDb, origin,
 }) {
   const dir = projectDir(workspaceRoot, projectId)
   await assertReadableFile(sourcePath)
@@ -310,6 +311,16 @@ export async function importGeneratedMaterial(workspaceRoot, projectId, {
     await writeFile(resolveInside(dir, snapshotRel), `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8')
   }
 
+  // A score is frozen with the material that was sung from it (方案 §4).
+  // Editing produces a new material, so the original score stays readable and
+  // the person can always compare against the version they applied.
+  let scoreRel = null
+  if (score) {
+    const normalized = normalizeScore(score, { materialId: id })
+    scoreRel = `${SOURCES_DIR}/${id}.score.json`
+    await writeFile(resolveInside(dir, scoreRel), `${JSON.stringify(normalized, null, 2)}\n`, 'utf8')
+  }
+
   const material = await registerMaterial(workspaceRoot, projectId, {
     id,
     file: `${MATERIALS_DIR}/${id}.wav`,
@@ -326,7 +337,14 @@ export async function importGeneratedMaterial(workspaceRoot, projectId, {
     // the SoundFont engine. Playing the file does not need it, but the clip bay
     // shows it on the track head so a person can tell which stem came from
     // which instrument (I-45).
-    source: { kind: 'generated', snapshot: snapshotRel, tool: tool ?? null, label: label ?? null, origin: origin ?? null },
+    source: {
+      kind: 'generated',
+      snapshot: snapshotRel,
+      ...(scoreRel ? { score: scoreRel, scoreVersion: 1 } : {}),
+      tool: tool ?? null,
+      label: label ?? null,
+      origin: origin ?? null,
+    },
   })
   return { material, peaks: peaksRel }
 }

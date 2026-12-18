@@ -6,18 +6,24 @@
 // WAV, so it can be played, gain-adjusted, and regenerated line by line.
 //
 // Only one mode exists: per-phrase segmentation (no whole-song switch). A phrase
-// is a run of notes separated by a rest (midi=null or a time gap); its timeline
-// is zeroed before it is sent, otherwise the engine would fill 0..phraseStart
-// with a leading rest (scheme appendix A.7 #7). The verse chunks are synthesised
-// sequentially by one process and concatenated into one material.
+// is a run of notes separated by a rest (midi=null). The engine receives it
+// zeroed (scheme appendix A.7 #7), then the rendered chunk is placed back at its
+// original time. Rests therefore stay silent and the material's timeline matches
+// the saved score one-to-one, which is what the roll window edits against.
+//
+// The score itself — pitch, start, duration, lyric, voicebank and device — is
+// frozen with the material under `sources/<materialId>.score.json`, so editing
+// it later starts from the exact notes that produced this audio.
 
 import { readFile, rm, mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { parseWav, encodeWav, peakOf, rmsOf, toDb } from '../audio/wav.js'
+import { parseWav, encodeWav, peakOf, resample, rmsOf, toDb } from '../audio/wav.js'
+import { assembleSingingNotes, loadEarsScore } from '../audio/ears-score-ref.js'
 import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
 import { createSingingProcess } from '../audio/singing-process.js'
+import { buildScore, scoreRelPath } from '../project/score.js'
 import {
   deliverCopy, deliveryPath, finalizeTool, nowStamp, relativeToWorkspace,
   requireProjectId, scratchPath, textRenderer, workspaceRootOf, writeWavFile,
@@ -53,29 +59,21 @@ export function parseNote(raw, index) {
   return [start, dur, midi, lyric]
 }
 
-/** Split notes on rests (midi=null) or on a gap between notes, zeroing each
- *  phrase's timeline so no leading rest is inserted by the engine. */
-export function splitNotes(notes, { absolute = false } = {}) {
+/**
+ * Split notes on rests and keep where each phrase starts.
+ *
+ * The zeroed notes go to the engine; `start` is where the rendered chunk belongs
+ * on the song timeline. A gap does not split a phrase — the note format has an
+ * explicit rest for that, and the tool's documented rule is "split at rests".
+ */
+export function splitPhrasePlans(notes) {
   const sorted = [...notes].sort((a, b) => a[0] - b[0])
-  // Absolute mode keeps every note where it was written and sends one phrase.
-  // The engine fills the leading silence itself, so a line written on bars
-  // lands on those bars instead of being pulled back to zero — which is what
-  // "sing along with this backing track" needs. Default mode still splits on
-  // gaps and zeroes each phrase, because that is what a run of separate lines
-  // with breaths wants.
-  if (absolute) {
-    return [sorted.map(([start, dur, midi, lyric]) => [Number(Number(start).toFixed(4)), dur, midi, lyric])]
-  }
   const phrases = []
   let current = []
   for (const note of sorted) {
-    // A rest is a note of its own (midi null): keep it inside the phrase so the
-    // gap is audible. Only a real gap in time starts a new phrase — dropping
-    // rests made a 2 s silence come out as 1.17 s (test-sing 2026-11-28).
-    if (current.length) {
-      const prev = current[current.length - 1]
-      const gap = note[0] - (prev[0] + prev[1])
-      if (gap > 0.01) { phrases.push(current); current = [] }
+    if (note[2] === null) {
+      if (current.length) { phrases.push(current); current = [] }
+      continue
     }
     current.push(note)
   }
@@ -83,8 +81,16 @@ export function splitNotes(notes, { absolute = false } = {}) {
 
   return phrases.map((phrase) => {
     const base = phrase[0][0]
-    return phrase.map(([start, dur, midi, lyric]) => [Number((start - base).toFixed(4)), dur, midi, lyric])
+    return {
+      start: Number(base.toFixed(4)),
+      notes: phrase.map(([start, dur, midi, lyric]) => [Number((start - base).toFixed(4)), dur, midi, lyric]),
+    }
   })
+}
+
+/** Zeroed phrases, without their song-time positions (kept for compatibility). */
+export function splitNotes(notes) {
+  return splitPhrasePlans(notes).map((plan) => plan.notes)
 }
 
 async function readWavMono(path) {
@@ -101,27 +107,31 @@ async function readWavMono(path) {
 export const singToolDefinition = finalizeTool({
   name: 'anyaudio_sing',
   description:
-    'Synthesise singing locally: notes with lyrics in → a sung WAV on its own track in the clip bay project. ' +
-    'This is real singing synthesis (DiffSinger), not composing or narration. ' +
-    'Call it whenever the user wants a song, a melody sung, lyrics set to notes, or a vocal line — no need to name this tool explicitly. ' +
-    'Pass projectId (create one with anyaudio_project first); the sung voice is added as material on a separate ' +
-    'human-voice track (kind: sing, same mixing class as narration) so the person can open, play and adjust it. ' +
-    'Note format — each note is [startSec, durSec, midi, lyric]: startSec = absolute seconds on the song timeline, ' +
-    'durSec = length in seconds, midi = MIDI pitch (use null for a rest), lyric = the lyric syllable. ' +
-    'A dragged syllable (melisma, one character over several notes) is ONE note with the character plus following notes with an empty lyric "" — ' +
-    'never write the character on every note. Notes are automatically split at rests into phrases, each phrase\'s timeline is zeroed, ' +
-    'and the phrases are sung in sequence; this is the only mode (no whole-song-in-one-pass switch). ' +
-    'The engine corrects polyphonic characters by reading the whole lyric line (e.g. 银行 → h ang). ' +
-    'When singing a named existing song, look up its real score first (do not invent the melody from memory) and tell the person which song and score source you used, the key/tempo, and where you applied slurs and breaths — so if the result is not to their taste they know it is a score matter, not a plugin limitation. ' +
-    'Regenerating one line is the core strength: sing a four-line song, then only re-run this tool with the 3rd line\'s notes to replace just that line ' +
-    '(change the score / voicebank / melody), and use the clip bay\'s split-and-replace to cut the old line and drop in the new — ' +
-    'no need to regenerate the whole song. The first call may take a while (the runtime and voicebank must be installed).',
+    'Synthesize vocals with DiffSinger in projectId. Provide either notes or earsJob. The configured voicebank is used unless overridden. Each call adds a vocal clip with the editable score, phrase positions, voicebank and device. Reusing a WAV alone loses this link. ' +
+    'Direct notes are [startSec, durSec, midi, lyric]. Times are absolute seconds. A null MIDI pitch marks a rest and phrase break. For a melisma put the syllable on the first note and "" on following notes. ' +
+    'earsJob accepts a completed workspace vocal score. It preserves original pitch, timing, phrase boundaries and sustains. lyricEdits replaces text by zero-based note index without altering the source score. The saved score supports local regeneration in the piano roll.',
   parameters: {
     type: 'object',
     properties: {
       notes: {
         type: 'string',
-        description: 'JSON text of the song notes: a list of four-field entries, each [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine. Example: "[[0,1,60,\"a\"],[1,1,62,\"b\"]]".',
+        description: 'JSON text of the song notes: a list of four-field entries, each [startSec, durSec, midi|null, lyric]. Times are absolute seconds. Pass notes or earsJob, never both. A null MIDI pitch is a rest and breaks the phrase; a melisma puts the syllable on the first note and "" on the rest. (An array is accepted too.)',
+      },
+      earsJob: {
+        type: 'string',
+        description: 'Folder name of a completed anyaudio_ears score under .anyaudio/ears/ in this workspace. No paths or .. segments. Uses the recorded phrase breaks and skips lyric-less interludes.',
+      },
+      lyricEdits: {
+        type: 'array',
+        description: 'Only with earsJob. Pass [{index, lyric}] using original score indices. Each index must exist and occur at most once. Only the lyric changes.',
+        items: {
+          type: 'object',
+          properties: {
+            index: { type: 'integer', description: '0-based note index in the ears job\'s score.json.' },
+            lyric: { type: 'string', description: 'New lyric for that one note (empty string keeps it a sustain).' },
+          },
+          required: ['index', 'lyric'],
+        },
       },
       projectId: { type: 'string', description: 'The clip bay project this singing belongs to. Required: run anyaudio_project mode:"create" first when the task has no project yet.' },
       voicebank: { type: 'string', description: 'Optional voicebank name or directory; defaults to the configured/installed voicebank.' },
@@ -130,9 +140,8 @@ export const singToolDefinition = finalizeTool({
       startSec: { type: 'number', description: 'Where the sung voice starts on the project timeline, default 0.' },
       output: { type: 'string', description: 'Optional extra copy of the sung WAV. The project\'s own copy is always written under the project folder.' },
       maxSeconds: { type: 'number', description: 'Safety cap on total audio length in seconds, default 300.' },
-      absolute: { type: 'boolean', description: 'Sing on the timeline exactly as written: one phrase, no zeroing, so notes land on their bars against a backing track. Default false splits at rests and sings the phrases back to back.' },
     },
-    required: ['notes', 'projectId'],
+    required: ['projectId'],
   },
   output: {
     schema: {
@@ -146,7 +155,16 @@ export const singToolDefinition = finalizeTool({
         delivered: { type: 'string' },
         deliveredAbsolutePath: { type: 'string' },
         attached: { type: 'object', additionalProperties: true },
+        score: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'The score frozen beside the material: notes, phrases, voicebank and device.',
+        },
         phrases: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        reference: {
+          oneOf: [{ type: 'object' }, { type: 'null' }],
+          description: 'When earsJob was used: which job, how many notes/singers were taken, which edits were applied, which phrases were skipped.',
+        },
         durationSec: { type: 'number' },
         sampleRate: { type: 'number' },
         peakDb: { type: 'number' },
@@ -163,10 +181,24 @@ export const singToolDefinition = finalizeTool({
         `${value.phrases?.length ?? 0} phrase(s), device ${value.device ?? '?'}`,
         `Voice track: ${value.attached?.trackName ?? '?'} in project ${value.projectId}`,
       ]
+      if (value.reference) {
+        const ref = value.reference
+        lines.push(
+          `Score reference: ears/${ref.earsJob} → ${ref.sungNotes}/${ref.notes} notes kept, ` +
+          `${ref.phrases} sung phrase(s), ${ref.skippedPhrases} skipped, ${ref.rests} rest(s) inserted`,
+        )
+        if (ref.appliedEdits?.length) {
+          lines.push(`Lyric edits applied: ${ref.appliedEdits.length} (base score untouched)`)
+        }
+      }
       if (value.phrases?.length) {
         lines.push('Phrases:')
         for (const phrase of value.phrases) {
-          lines.push(`- ${phrase.text || '(no lyric)'}: ${phrase.seconds}s, ${phrase.notes} notes`)
+          const range = Number.isInteger(phrase.noteFrom)
+            ? ` [notes ${phrase.noteFrom}–${phrase.noteTo}]`
+            : ''
+          const ordinal = Number.isInteger(phrase.earsPhrase) ? `#${phrase.earsPhrase} ` : ''
+          lines.push(`- ${ordinal}${phrase.text || '(no lyric)'}${range}: ${phrase.seconds}s, ${phrase.notes} notes`)
         }
       }
       for (const warning of value.warnings ?? []) lines.push(`Warning: ${warning}`)
@@ -176,18 +208,55 @@ export const singToolDefinition = finalizeTool({
   async execute(args, exec) {
     const workspaceRoot = await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_sing')
+    const earsJob = typeof args.earsJob === 'string' ? args.earsJob.trim() : ''
     let rawNotes = args.notes
     if (typeof rawNotes === 'string') {
       try { rawNotes = JSON.parse(rawNotes) } catch (error) {
         throw new Error(`anyaudio_sing could not read "notes" as JSON: ${error?.message ?? error}`)
       }
     }
-    if (!Array.isArray(rawNotes) || rawNotes.length === 0) {
-      throw new Error('anyaudio_sing needs a non-empty "notes" list of [startSec, durSec, midi|null, lyric] (pass it as a JSON string)')
+    if (rawNotes !== undefined && rawNotes !== null && !Array.isArray(rawNotes)) {
+      throw new Error('anyaudio_sing: "notes" must be JSON text or an array of [startSec, durSec, midi|null, lyric]')
     }
-    const notes = rawNotes.map((note, index) => parseNote(note, index))
-    const phrases = splitNotes(notes, { absolute: args.absolute === true })
-    if (phrases.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
+    const hasNotes = Array.isArray(rawNotes) && rawNotes.length > 0
+    if (earsJob && hasNotes) {
+      throw new Error('anyaudio_sing: pass either "notes" or "earsJob", not both — the ears job already holds the score')
+    }
+    if (!earsJob && !hasNotes) {
+      throw new Error('anyaudio_sing needs a non-empty "notes" array of [startSec, durSec, midi|null, lyric], or "earsJob" naming a finished ears job')
+    }
+    if (!earsJob && Array.isArray(args.lyricEdits) && args.lyricEdits.length) {
+      throw new Error('anyaudio_sing: lyricEdits only make sense with earsJob (they address a note index in that job\'s score.json)')
+    }
+    if (earsJob && args.lyricEdits !== undefined && !Array.isArray(args.lyricEdits)) {
+      throw new Error('anyaudio_sing: lyricEdits must be an array of {index, lyric}')
+    }
+
+    let notes
+    let reference = null
+    let warnings = []
+    if (earsJob) {
+      const loaded = await loadEarsScore(workspaceRoot, earsJob)
+      const assembled = assembleSingingNotes(loaded, { edits: args.lyricEdits })
+      notes = assembled.notes.map((note, index) => parseNote(note, index))
+      reference = {
+        earsJob: loaded.earsJob,
+        scoreFile: relativeToWorkspace(workspaceRoot, loaded.scorePath),
+        notes: assembled.stats.notes,
+        sungNotes: assembled.stats.sungNotes,
+        phrases: assembled.stats.sungPhrases,
+        skippedPhrases: assembled.stats.skippedPhrases,
+        rests: assembled.stats.rests,
+        appliedEdits: assembled.applied,
+        skipped: assembled.skipped,
+        phraseRanges: assembled.phrases,
+      }
+      warnings = [...assembled.warnings]
+    } else {
+      notes = rawNotes.map((note, index) => parseNote(note, index))
+    }
+    const plans = splitPhrasePlans(notes)
+    if (plans.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
 
     const maxSeconds = Number.isFinite(Number(args.maxSeconds)) && Number(args.maxSeconds) > 0
       ? Number(args.maxSeconds) : 300
@@ -203,12 +272,13 @@ export const singToolDefinition = finalizeTool({
 
     const chunks = []
     const phraseInfo = []
-    let sampleRate = 44100
+    let sampleRate = null
     let usedDevice = device
     try {
       // Phrases go through ONE process sequentially (M1 serialises + pins device).
-      for (let index = 0; index < phrases.length; index++) {
-        const phrase = phrases[index]
+      for (let index = 0; index < plans.length; index++) {
+        const plan = plans[index]
+        const phrase = plan.notes
         const out = join(scratchDir, `phrase-${index + 1}.wav`)
         let result
         try {
@@ -216,34 +286,89 @@ export const singToolDefinition = finalizeTool({
             notes: phrase,
             out,
             maxSeconds,
+            ...(earsJob ? { method: 'ears' } : {}),
             ...(args.speaker ? { speaker: args.speaker } : {}),
           })
         } catch (error) {
           throw new Error(`phrase ${index + 1} (${phrase.map((n) => n[3]).filter(Boolean).join('') || 'melisma'}) failed: ${error.message}`)
         }
         const { mono, sampleRate: sr } = await readWavMono(out)
-        sampleRate = sr
+        if (sampleRate === null) sampleRate = sr
+        // One process may in principle return a different rate per phrase; keep
+        // one material rate and sample-convert the rest instead of drifting.
+        const chunk = sr === sampleRate ? mono : resample([mono], sr, sampleRate)[0]
         usedDevice = result.device ?? usedDevice
-        chunks.push(mono)
+        chunks.push({ start: plan.start, mono: chunk })
+        const range = reference?.phraseRanges?.find((item) => Math.abs(item.start - plan.start) <= 1e-3) ?? null
+        for (const item of Array.isArray(result.droppedWords) ? result.droppedWords : []) {
+          warnings.push(`第 ${index + 1} 句「${item.word}」声库查不到读音：这一字按延音唱，谱面保留原词，音的时间不变`)
+        }
         phraseInfo.push({
           index: index + 1,
+          startSec: plan.start,
           text: result.text ?? phrase.map((n) => n[3]).filter(Boolean).join(''),
           seconds: result.seconds ?? Number((mono.length / sr).toFixed(3)),
           notes: result.notes ?? phrase.length,
+          ...(Number.isFinite(result.alignSec) ? { alignSec: result.alignSec } : {}),
+          ...(Number.isFinite(result.gainDb) ? { gainDb: result.gainDb } : {}),
+          ...(Number.isFinite(result.bridgedTails) && result.bridgedTails > 0
+            ? { bridgedTails: result.bridgedTails } : {}),
+          ...(range ? { noteFrom: range.from, noteTo: range.to } : {}),
         })
       }
     } finally {
       await manager.stop().catch(() => {})
     }
 
-    const totalFrames = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+    sampleRate = sampleRate ?? 44100
+    // Place every rendered phrase at its own time. Rests and gaps stay silent,
+    // so the material timeline and the saved score share one time origin.
+    let totalFrames = 0
+    for (const chunk of chunks) {
+      totalFrames = Math.max(totalFrames, Math.round(chunk.start * sampleRate) + chunk.mono.length)
+    }
     const merged = new Float32Array(totalFrames)
-    let offset = 0
-    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length }
+    for (const chunk of chunks) merged.set(chunk.mono, Math.round(chunk.start * sampleRate))
     const pcm = [merged]
+    // 耳朵来源的达标版已经把每句各自定到 -6 dBFS；只有句间重叠才可能过满刻度，
+    // 这里整体收敛一次并说出来，不再对每句做第二遍补偿。直创保持原行为。
+    const summedPeak = peakOf(pcm)
+    if (earsJob && summedPeak > 0.99) {
+      const scale = 0.99 / summedPeak
+      for (let i = 0; i < merged.length; i++) merged[i] *= scale
+      warnings.push(`各句原位相加后峰值 ${toDb(summedPeak).toFixed(2)} dBFS，已整体收敛到 0.99（句间有重叠）`)
+    }
     const durationSec = Number((totalFrames / sampleRate).toFixed(3))
     const peakDb = Number(toDb(peakOf(pcm)).toFixed(1))
     const rmsDb = Number(toDb(rmsOf(pcm)).toFixed(1))
+
+    const score = buildScore({
+      // A rest is a singing instruction, not a note: the saved score holds only
+      // sung notes, and the silence is already part of the material timeline.
+      notes: notes
+        .filter((note) => note[2] !== null)
+        .map(([start, dur, midi, lyric]) => ({ start, dur, midi, lyric })),
+      method: earsJob ? 'ears' : 'direct',
+      phrases: plans.map((plan, index) => {
+        const upper = index + 1 < plans.length ? plans[index + 1].start : Infinity
+        const ends = notes
+          .filter((note) => note[0] >= plan.start - 1e-6 && note[0] < upper - 1e-6)
+          .map((note) => note[0] + note[1])
+        const chunk = chunks[index]
+        const materialStart = plan.start
+        return {
+          scoreStart: plan.start,
+          scoreEnd: Math.max(...ends, plan.start + 1e-3),
+          materialStart,
+          materialEnd: materialStart + chunk.mono.length / sampleRate,
+        }
+      }),
+      voicebank: voicebank ?? null,
+      device: usedDevice,
+      sampleRate,
+      materialDurationSec: durationSec,
+      durationSec,
+    })
 
     const target = join(scratchDir, `sing-${stamp}.wav`)
     await writeWavFile(target, pcm, sampleRate, 16)
@@ -254,6 +379,7 @@ export const singToolDefinition = finalizeTool({
       category: 'tts',
       snapshot: { text: phraseInfo.map((p) => p.text).join(''), device: usedDevice },
       snapshotKind: 'sing',
+      score,
       tool: 'anyaudio_sing',
       label: (phraseInfo.map((p) => p.text).join('') || '演唱').slice(0, 24),
       startSec,
@@ -279,18 +405,27 @@ export const singToolDefinition = finalizeTool({
       absolutePath: projectCopy,
       ...(delivered ? { delivered: relativeToWorkspace(workspaceRoot, delivered), deliveredAbsolutePath: delivered } : {}),
       attached,
+      score: {
+        file: scoreRelPath(attached.materialId),
+        editable: true,
+        notes: score.notes.length,
+        phrases: score.phrases.length,
+        voicebank: score.voicebank,
+        device: score.device,
+      },
       phrases: phraseInfo,
+      reference,
       durationSec,
       sampleRate,
       peakDb,
       rmsDb,
       device: usedDevice,
       voicebank,
-      warnings: [],
+      warnings,
     }
   },
 })
 
 export function registerSingTool(ctx) {
-  ctx.tools.register(singToolDefinition)
+  return ctx.tools.register(singToolDefinition)
 }

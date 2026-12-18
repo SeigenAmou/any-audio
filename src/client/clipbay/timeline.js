@@ -21,12 +21,21 @@ import { drawRollStrip, rollTheme } from './roll.js'
 import { usePeaks } from './peaks.js'
 import { useScores } from './scores.js'
 import { itemLength, itemEnd } from './edit.js'
+import { trackStyles, FAMILY_LABEL } from './track-style.js'
+import { tr } from './copy.js'
+import { canEditScore, currentPianoRoll, scoreTargets, subscribePianoRoll } from './roll-hook.js'
 
-// One row height for every track, selected or not. An "active" row used to be
-// 16px taller, which made the one track the person had just clicked stand out —
+// Two row heights, chosen by the person, never by selection. An "active" row used
+// to be 16px taller, which made the one track someone had just clicked stand out —
 // that read as a bug, not as emphasis (and it fired on Alt-drag range selection
 // too, so selecting a range silently changed the row height).
-const TRACK_HEIGHT = 52
+//
+// 交互稿 二稿 §3 asks for 标准 / 紧凑 two tiers: 54px and 40px in the draft. The
+// standard tier is 52 here because every pixel of it is budgeted against the
+// 1366×768 case the layout was measured in; 52 gives the draft's nine tracks more
+// room, not less, and the compact tier is exactly the 40 it names.
+export const TRACK_HEIGHT = 52
+export const TRACK_HEIGHT_COMPACT = 40
 // The track head's starting width. It is a default, not a constant: the head
 // holds a name, M/S/FX/✕ and two faders, which does not fit in 148px once the
 // numbers reach two digits, and the person can drag the divider to whatever they
@@ -38,14 +47,17 @@ const HEAD_MAX = 340
 const RULER_HEIGHT = 22
 const EDGE_GRAB = 6
 
-const CATEGORY_COLOR = {
-  music: '#4f7cff',
-  'music-stem': '#6d8cff',
-  tts: '#2ea36b',
-  ambience: '#3aa0a8',
-  foley: '#c9822a',
-  'video-audio': '#a06cc0',
-  other: '#7a7a7a',
+/**
+ * The registered 卷帘窗, if this build has one.
+ *
+ * `registerPianoRoll` is called at plugin load, which is before this renders, so
+ * the first paint already knows. The subscription is for the other order: a
+ * registration that lands after mount, or a dev-time re-register.
+ */
+function usePianoRoll() {
+  const [roll, setRoll] = useState(() => currentPianoRoll())
+  useEffect(() => subscribePianoRoll(() => setRoll(currentPianoRoll())), [])
+  return roll
 }
 
 /** Pick a ruler step that keeps labels at least ~70 px apart. */
@@ -209,14 +221,12 @@ function RollSheet({ item, score, positionSec = null, onClose }) {
   )
 }
 
-function Clip({ item, track, peaks, score, scale, height, selected, preview, audible = true, positionSec = null, onPointerDown, onSelect, onOpenRoll }) {
-  const lengthSec = itemLengthSec(item)
+function Clip({ item, track, peaks, score, scale, height, color, selected, preview, audible = true, positionSec = null, onPointerDown, onSelect, onOpen, onOpenRoll }) {  const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
   const width = Math.max(2, lengthSec * scale)
   const left = item.startSec * scale + offset
 
-  const color = CATEGORY_COLOR[track.category] || CATEGORY_COLOR.other
   const fadeIn = Math.min(width / 2, (Number(item.fadeInSec) || 0) * scale)
   const fadeOut = Math.min(width / 2, (Number(item.fadeOutSec) || 0) * scale)
   // `audible` is false when solo has silenced this track without touching its
@@ -230,9 +240,8 @@ function Clip({ item, track, peaks, score, scale, height, selected, preview, aud
     onPointerDown,
     onClick: (event) => { event.stopPropagation(); onSelect() },
     onDoubleClick: (event) => {
-      if (!score || typeof onOpenRoll !== 'function') return
-      event.stopPropagation()
-      onOpenRoll(item)
+      if (score && typeof onOpenRoll === 'function') { event.stopPropagation(); onOpenRoll(item); return }
+      event.stopPropagation(); onOpen?.()
     },
     style: {
       position: 'absolute',
@@ -297,8 +306,7 @@ function originLabel(origin) {
   return { short: String(origin.kind ?? '').toUpperCase(), text: '', title: '' }
 }
 
-function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, origin = null, surface = '#ffffff', onSelect, onEdit }) {
-  const [name, setName] = useState(track.name)
+function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, origin = null, surface = '#ffffff', style = null, compact = false, showScoreEntry = false, onSelect, onEdit, onOpenScore }) {  const [name, setName] = useState(track.name)
   const [editing, setEditing] = useState(false)
 
   useEffect(() => { setName(track.name) }, [track.name])
@@ -330,6 +338,9 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
       // let clips show through the head.
       position: 'sticky', left: 0, zIndex: 2,
       background: active ? `linear-gradient(${C.soft}, ${C.soft}), ${surface}` : surface,
+      // The family's colour, as the 3px inset stripe the draft puts on every head:
+      // it survives the head being dark, scrolled over, or out of focus.
+      boxShadow: style ? `inset 3px 0 ${style.color}` : 'none',
       // A track silenced by someone else's solo greys out rather than
       // disappearing: it is still there to be clicked and un-soloed.
       opacity: audible ? 1 : 0.5,
@@ -355,6 +366,20 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
           title: t('双击改名'),
           style: { fontSize: 11, fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
         }, track.name),
+      // 改谱 lives on the head because the entry is per singing track (方案 §4).
+      // It is drawn only when a 卷帘窗 is registered *and* this track has a sing
+      // material — a build without the editor shows no button at all, rather than
+      // a disabled one that explains itself in a tooltip.
+      showScoreEntry
+        ? h(Btn, {
+          onClick: (event) => { event.stopPropagation(); onOpenScore?.() },
+          title: tr('打开卷帘窗改谱', 'Open the note editor'),
+          style: {
+            padding: '0 4px', fontSize: 9, lineHeight: 1.5, flex: '0 0 auto',
+            color: '#a5d6ff', borderColor: '#4c6e99', background: '#213953',
+          },
+        }, tr('改谱', 'Notes'))
+        : null,
       h(Btn, {
         kind: track.muted ? 'primary' : 'plain',
         onClick: (event) => { event.stopPropagation(); onEdit({ kind: 'track-mute', muted: !track.muted }) },
@@ -373,10 +398,9 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
         style: { padding: '0 3px', fontSize: 9, lineHeight: 1.4 },
       }, '✕'),
     ),
-    // The measured level of what is on this track (improvement plan 03, I-38).
-    // A track has no fader any more, so this row is the whole story of how loud
-    // the group is — and with no number there, the only way to compare seven
-    // tracks was to select each clip and read its properties.
+    // The measured level of what is on this track (improvement plan 03, I-38),
+    // and the family that decides the colour. A track has no fader any more, so
+    // this row is the whole story of how loud the group is.
     h('div', {
       title: levelDb === null ? t('这个轨道上的素材还没有测过电平') : t('这条轨上最响素材的实测电平'),
       style: {
@@ -385,8 +409,12 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
         color: levelDb === null ? C.muted : C.good,
       },
     },
-      h('span', null, levelDb === null ? t('电平未知') : `${levelDb.toFixed(1)} dBFS`),
-      levelDb !== null ? h('span', { style: { color: C.muted } }, t('素材')) : null,
+      style
+        ? h('span', { style: { color: style.color, fontWeight: 600, flex: '0 0 auto' } },
+          FAMILY_LABEL[style.family]?.zh ?? '')
+        : null,
+      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        levelDb === null ? t('电平未知') : `${levelDb.toFixed(1)} dBFS ${t('素材')}`),
       (() => {
         const tag = originLabel(origin)
         // The origin sits at the end of the level row: it answers "which
@@ -401,19 +429,24 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
             },
           }, `${tag.short} ${tag.text}`.trim())
           : null
-      })(),
-    ),
+      })(),    ),
   )
 }
 
-function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, positionSec = null, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, onOpenRoll, range, onRangeStart }) {
-  const height = TRACK_HEIGHT
+function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, rowHeight, style, compact, showScoreEntry = false, positionSec = null, audible = true, levelDb = null, origin = null, surface, onSelect, onEdit, onOpenScore, drag, selection, onClipPointerDown, onClipSelect, onOpenRoll, onClipOpen, range, onRangeStart }) {
+  const height = rowHeight
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
     style: { display: 'flex', borderBottom: `1px solid ${C.border}` },
   },
-    h(TrackHead, { track, active, audible, height, headWidth, levelDb, origin, surface, onSelect, onEdit }),
-    h('div', { style: { position: 'relative', height, flex: 1, overflow: 'hidden' }, 'data-track-body': true },
+    h(TrackHead, { track, active, audible, height, headWidth, levelDb, origin, surface, style, compact, showScoreEntry, onSelect, onEdit, onOpenScore }),
+    // 空白的轨道区域就是框选/定位面：事件挂在轨道体本身，因为它在无片段处
+    // 才是真正被点到的元素；片段自己会 stopPropagation，不会误触发。
+    h('div', {
+      style: { position: 'relative', height, flex: 1, overflow: 'hidden' },
+      'data-track-body': true,
+      onPointerDown: (event) => onRangeStart(event, track),
+    },
       track.items.map((item) => h(Clip, {
         key: item.id,
         item,
@@ -422,12 +455,14 @@ function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, posi
         score: scoresById ? scoresById.get(item.material) : null,
         scale,
         height,
+        color: style?.color,
         audible,
         positionSec,
         selected: selection?.itemId === item.id,
         preview: drag.preview,
         onSelect: () => onClipSelect(track.id, item.id),
-        onOpenRoll: (target) => onOpenRoll(target, scoresById ? scoresById.get(target.material) : null),
+        onOpen: () => onClipOpen?.(track.id, item.id),
+        onOpenRoll: (target) => onOpenRoll?.(target, scoresById ? scoresById.get(target.material) : null),
         onPointerDown: (event) => onClipPointerDown(event, track, item),
       })),
       // The range the person dragged: drawn behind nothing, on top of the clips,
@@ -447,18 +482,11 @@ function TrackRow({ track, peaksById, scoresById, scale, active, headWidth, posi
           },
         })
         : null,
-      // The empty part of a track is the range-drag surface; clips keep their own
-      // pointer handling above it.
-      h('div', {
-        style: { position: 'absolute', inset: 0, zIndex: -1 },
-        onPointerDown: (event) => onRangeStart(event, track),
-      }),
     ),
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onUndo, onRedo, range, onRange, onClearSelection }) {
-  const [scale, setScale] = useState(60)
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, fitToken = 0, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -483,6 +511,14 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     }
     return null
   }
+  // Family and shade per track, read from the materials rather than the category
+  // alone (see track-style.js).
+  const materialById = new Map((materials ?? []).map((material) => [material.id, material]))
+  const styles = trackStyles(project.tracks, materialById)
+  const compact = rowHeight < TRACK_HEIGHT
+  // 卷帘窗 is developed elsewhere; this build may have no implementation at all,
+  // in which case no track ever shows 改谱 (see roll-hook.js for the contract).
+  const roll = usePianoRoll()
   const trackLevel = (track) => {
     let loudest = null
     for (const item of track.items ?? []) {
@@ -492,6 +528,10 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     return loudest
   }
   const duration = Math.max(contentEndSec(project), 1)
+  // 标尺、轨道空白、轨道下方空白画布共用同一个定位入口（播放中定位不暂停）。
+  const seekTo = useCallback((seconds) => {
+    transport?.seek?.(Math.max(0, Math.min(duration, seconds)))
+  }, [transport, duration])
   const positionSec = transport?.positionSec ?? 0
   // Double-clicking a clip opens its part at a readable size; null = closed.
   const [rollSheet, setRollSheet] = useState(null)
@@ -537,7 +577,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       ?? event.currentTarget?.getBoundingClientRect?.()
     if (!box) return
     const at = Math.max(0, Math.min(duration, (event.clientX - box.left) / scale))
-    rangeRef.current = { trackId: track.id, anchorSec: at, pointerId: event.pointerId }
+    rangeRef.current = { trackId: track.id, anchorSec: at, pointerId: event.pointerId, startX: event.clientX }
     setRangeDrag(true)
     onRange?.({ trackId: track.id, fromSec: at, toSec: at })
   }, [duration, scale, onRange])
@@ -597,17 +637,18 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
         toSec: Math.max(current.anchorSec, at),
       })
     }
-    const finish = () => {
+    const finish = (event) => {
       const current = rangeRef.current
       rangeRef.current = null
       setRangeDrag(false)
       if (!current) return
-      // A click on empty track space clears the range and the clip selection
-      // rather than leaving a zero-width one: clicking away from a clip is the
-      // mouse equivalent of Escape.
-      if (range && range.toSec - range.fromSec < 0.05) {
+      // 按"指针有没有移动"区分单击和框选：单击空白既清掉选择（等于 Esc），
+      // 又和标尺一样在那个横坐标定位；真的拖动框选就只留范围，不做定位。
+      const moved = Math.abs((event?.clientX ?? current.startX) - current.startX) > 3
+      if (event?.type === 'pointerup' && !moved) {
         onRange?.(null)
         onClearSelection?.()
+        seekTo(current.anchorSec)
       }
     }
     window.addEventListener('pointermove', move)
@@ -618,7 +659,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
     }
-  }, [rangeDrag, scale, duration, onRange, range, onClearSelection])
+  }, [rangeDrag, scale, duration, onRange, range, onClearSelection, seekTo])
 
   const onCommit = useCallback((deltaSec, payload) => {
     onEdit?.({ kind: payload.kind, deltaSec, trackId: payload.trackId, itemId: payload.itemId, edge: payload.edge })
@@ -678,6 +719,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   // Delete / Ctrl+D act on the selection; Ctrl+Z / Ctrl+Shift+Z walk the history;
   // Escape clears the selection and any dragged range.
   useEffect(() => {
+    if (keyboardSuspended) return
     const onKey = (event) => {
       const tag = event.target?.tagName
       // Escape is checked before the typing guard on purpose. After editing a
@@ -710,13 +752,10 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selection, onEdit, onUndo, onRedo, onClearSelection])
-
-  const seekTo = useCallback((seconds) => {
-    transport?.seek?.(Math.max(0, Math.min(duration, seconds)))
-  }, [transport, duration])
+  }, [selection, onEdit, onUndo, onRedo, onClearSelection, keyboardSuspended])
 
   useEffect(() => {
+    if (keyboardSuspended) return
     const onKey = (event) => {
       const target = event.target
       const tag = target?.tagName
@@ -739,30 +778,77 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [transport])
+  }, [transport, keyboardSuspended])
 
   const dragPreview = drag ? { trackId: drag.trackId, itemId: drag.itemId, deltaSec: drag.deltaSec } : null
   const playheadX = positionSec * scale
+  // 视口高度（像素）：轨道下方那块空白要一直铺到横向滚动条，得知道它有多高。
+  const [viewportHeight, setViewportHeight] = useState(0)
+  // 空白画布上的按下点，用来区分"单击定位"和"拖动"（拖动不跳）。
+  const blankDownRef = useRef(null)
+  // 最后一条轨道下方到横向滚动条之间的空白：点它和点标尺是同一个横坐标定位。
+  const blankHeight = Math.max(0, viewportHeight - RULER_HEIGHT - project.tracks.length * rowHeight)
+  // How many whole rows the person can actually see. The answer is measured, not
+  // guessed: the view height depends on the host's composer, the dock and the
+  // window, and 方案 §3 asks for at least nine standard rows in the reference
+  // window — a number only worth printing if it is the real one.
+  const scrollerRef = useRef(null)
+  const [visibleRows, setVisibleRows] = useState(0)
+  // 适应之后横向回到起点：时间轴可能仍然比视口宽（超长工程触到缩放下限），
+  // 这时浏览器不会自己归零，必须显式滚回最左边。
+  useEffect(() => {
+    const node = scrollerRef.current
+    if (node) node.scrollLeft = 0
+  }, [fitToken])
+  useEffect(() => {
+    const node = scrollerRef.current
+    if (!node) return undefined
+    const read = () => {
+      const height = node.clientHeight - RULER_HEIGHT
+      setVisibleRows(Math.max(0, Math.floor(height / rowHeight)))
+      setViewportHeight(node.clientHeight)
+      // The time window the timeline actually shows: the scrolling width minus
+      // the track heads, divided by the current scale. The zoom readout prints
+      // this instead of a pixels-per-second figure only a programmer reads.
+      onVisibleSpan?.(Math.max(0, node.clientWidth - headWidth) / scale)
+    }
+    read()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(read)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [rowHeight, headWidth, scale, onVisibleSpan])
+
+  // 滚轮分区：左侧轨道头竖向滚动；时间尺、片段、轨道内空白、下方空白一律
+  // 横向滚动（与卷帘窗同向：向下滚=往后）。触控板横向手势照旧，修饰键留给
+  // 浏览器，外层页面不会被带着滚。
+  useEffect(() => {
+    const node = scrollerRef.current
+    if (!node) return undefined
+    const onWheel = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      const rect = node.getBoundingClientRect()
+      if (event.clientX < rect.left || event.clientX > rect.right) return
+      event.preventDefault()
+      if (event.clientX < rect.left + headWidth) {
+        node.scrollTop += event.deltaY
+        return
+      }
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+      node.scrollLeft += delta
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => node.removeEventListener('wheel', onWheel)
+  }, [headWidth])
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 } },
-    // One compact row. Every pixel here comes out of the track area, so the
-    // transport is icon-only (title carries the word) and the track count is
-    // printed once, in the header, not again beside the zoom.
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 22 } },
-      h(Btn, {
-        onClick: () => (transport?.playing ? transport.pause() : transport?.play?.()),
-        kind: 'primary',
-        title: transport?.playing ? t('暂停') : t('播放'),
-        style: { padding: '2px 10px', fontSize: 12, lineHeight: 1.3 },
-      }, transport?.playing ? '❚❚' : '▶'),
-      h('span', { style: { ...S.mono, fontSize: 11, minWidth: 92 } }, `${clockLabel(positionSec)} / ${clockLabel(duration)}`),
-      h('span', { style: { flex: 1 } }),
-      h(Btn, { onClick: () => setScale((value) => Math.max(10, value / 1.5)), title: t('缩小'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.5 } }, '−'),
-      h('span', { style: { ...S.mono, fontSize: 10, minWidth: 46, textAlign: 'center' } }, `${Math.round(scale)} px/s`),
-      h(Btn, { onClick: () => setScale((value) => Math.min(600, value * 1.5)), title: t('放大'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.5 } }, '+'),
-    ),
+    // The transport moved into the panel's tool row (交互稿 二稿 §3: 标题行只放
+    // 返回、工程名、保存、撤销重做、添加到对话、导出；播放与缩放归工具栏). What is
+    // left here is the track area itself, so every pixel of this component is
+    // height the person can see a track in.
     transport?.error ? h('div', { style: S.notice('error') }, transport.error) : null,
     h('div', {
+      ref: scrollerRef,
       // The only scrolling area in the panel: the transport row above and the
       // ruler inside stay put, so the person never loses the time reference
       // while scrolling a tall project.
@@ -803,6 +889,29 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             peaksById,
             scoresById,
             scale,
+            rowHeight,
+            style: styles.get(track.id) ?? null,
+            compact,
+            showScoreEntry: Boolean(roll) && (roll.canEdit
+              ? Boolean(roll.canEdit(track, materialById))
+              : canEditScore(track, materialById)),
+            // The context is built here, where the arrangement and the transport
+            // already are; the panel decides what to do with it.
+            onOpenScore: () => onOpenScore?.({
+              root,
+              projectId,
+              project,
+              track,
+              materials,
+              targets: scoreTargets(track, materialById),
+              selection,
+              onEdit,
+              transport,
+              // 应用改谱后重新读素材索引，波形与电平立刻跟上新素材 (方案 §4 第 5 条)。
+              refreshMaterials,
+              // 卷帘窗把「所选音+歌词」发布回来，添加到对话用它 (方案 §4 第 6 条)。
+              onMentionPayload,
+            }),
             headWidth,
             positionSec,
             audible: audibleByTrack.get(track.id) !== false,
@@ -816,10 +925,30 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             onClipPointerDown: startDrag,
             onClipSelect: (trackId, itemId) => onSelect?.(trackId, itemId),
             onOpenRoll: (item, score) => setRollSheet(score ? { item, score } : null),
+            onClipOpen,
             range,
             surface,
             onRangeStart: startRange,
           })),
+        // 轨道下方整块空白也是定位面：从轨道头右边界开始，到时间轴右边界、
+        // 一直到横向滚动条。按下位置记下来，抬起时没移动才算单击，拖动不跳。
+        blankHeight > 0 ? h('div', {
+          'data-timeline-blank': true,
+          style: { marginLeft: headWidth, height: blankHeight, cursor: 'pointer' },
+          onPointerDown: (event) => {
+            if (event.button !== 0) return
+            blankDownRef.current = { x: event.clientX, pointerId: event.pointerId }
+          },
+          onPointerUp: (event) => {
+            const start = blankDownRef.current
+            blankDownRef.current = null
+            if (!start || start.pointerId !== event.pointerId) return
+            if (Math.abs(event.clientX - start.x) > 3) return
+            const box = event.currentTarget.getBoundingClientRect()
+            seekTo((event.clientX - box.left) / scale)
+            onClearSelection?.()
+          },
+        }) : null,
         h('div', {
           style: {
             position: 'absolute', top: 0, bottom: 0, width: 1, zIndex: 1,
@@ -829,5 +958,11 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       ),
     ),
     rollSheet ? h(RollSheet, { item: rollSheet.item, score: rollSheet.score, positionSec, onClose: () => setRollSheet(null) }) : null,
-  )
+    // The capacity line from 交互稿 二稿 §3: 「完整可见 9 / 13 轨」. It answers
+    // "why is there a compact mode" in place, with a measured number — and no
+    // pixel figure, which says nothing to the person editing the track.
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 14, fontSize: 10, color: C.muted } },
+      h('span', null, `${tr('完整可见', 'Fully visible')} ${Math.min(visibleRows, project.tracks.length)} / ${project.tracks.length} ${t('轨')}`),
+      h('span', { style: { flex: 1 } }),
+    ),  )
 }

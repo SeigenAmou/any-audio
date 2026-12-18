@@ -25,6 +25,18 @@ SONORANTS = {"m", "n", "l", "r", "y", "w"}
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 LEADING_REST_SEC = 0.15
 GAP_EPS = 1e-3
+# 停顿里的字头位置。字头（清声母）本来要借前一个音符的末尾，好让元音落在
+# 拍点上；但如果中间隔着一段真停顿，字头就会被搬到前一个字的结尾，按停顿
+# 长度隔开，听成"上一个字带了下一个字的声母、下一个字丢了声母"。
+# 够长的停顿改为在末尾单独留一小段给下一个字的字头：字头仍贴着本字发，
+# 又不占本字的时长。太短的停顿装不下字头（会被压没），保持原来的连唱做法。
+ONSET_HOST_MIN = 0.12   # 短于这个长度的停顿不接管字头
+ONSET_HOST_LEN = 0.22   # 接管时给字头的长度（实测清声母 0.14~0.25 秒）
+ONSET_HOST_TAIL = 0.02  # 字头段前面至少留的静音
+# 复合词拆分的最小粒度：两段都要是成词的分量，三个字母起。
+MIN_SPLIT_PART = 3
+MAX_SPLIT_PARTS = 4
+MIN_SPLIT_WORD = 4
 
 
 def midi_to_name(midi):
@@ -44,7 +56,8 @@ class ScoreConverter:
     """把外部音符转换为 DS 段落。音素表/拼音词典/拼音函数都可注入。"""
 
     def __init__(self, phoneme_set, pinyin_dict, pinyin_fn=None, word_dict=None):
-        self.phoneme_set = set(phoneme_set)
+        # None 表示"不按音素表校验"（map_phonemes 已支持），测试与只查读音的场景用。
+        self.phoneme_set = set(phoneme_set) if phoneme_set is not None else None
         self.pinyin_dict = pinyin_dict
         # 英文词 → 音素（dsdict-en.yaml，26.8 万行，去重后约 9.9 万条可用）。
         # 空字典表示声库不支持英文。
@@ -161,13 +174,89 @@ class ScoreConverter:
         return self.map_phonemes(phones, "zh")
 
     def phonemes_from_word(self, word):
-        """英文词 → 音素。整词查 dsdict-en；查不到返回空列表，由调用方报错。"""
+        """英文词 → 音素。
+
+        先整词查 dsdict-en（声库自带的词典，约 12 万条，权威）；
+        整词没有时，再看能不能拆成几个词典里确实存在的子词——`heartbreaker`
+        不在词典里，但 `heart` + `breaker` 都在，拼起来就是这个词该有的音，
+        不是拟音、也不是歌曲特判。拆不动就返回空列表，由调用方报出词和位置。
+        """
         if not word:
             return []
-        raw = self.word_dict.get(word.lower())
+        key = str(word).strip().lower().replace("\u2019", "'")
+        raw = self.word_dict.get(key)
+        if raw:
+            mapped = self.map_phonemes(raw, "en")
+            if mapped:
+                return mapped
+        gerund = self.phonemes_from_dropped_g(key)
+        if gerund:
+            return gerund
+        parts = self.split_known_subwords(word)
+        if not parts:
+            return []
+        phones = []
+        for part in parts:
+            mapped = self.map_phonemes(self.word_dict.get(part) or [], "en")
+            if not mapped:
+                return []
+            phones.extend(mapped)
+        return phones
+
+    def phonemes_from_dropped_g(self, word):
+        """把 `waitin` / `waitin'` 这类吞掉 g 的写法接回 -ing 读音。
+
+        歌词里的 g 音脱落很常见（waitin'、nothin'、mornin'），它不是复合词，
+        拆子词会拆错（wai + tin）。这里只做一条可验证的规则：去掉尾部
+        in / in' 后补回 ing，并且补出来的词必须在词典里。
+        """
+        key = str(word or "").strip().lower().replace("\u2019", "'")
+        if key.endswith("'"):
+            key = key.rstrip("'")
+        if not key.endswith("in") or len(key) < 5 or not re.fullmatch(r"[a-z]+", key):
+            return []
+        raw = self.word_dict.get(key[:-2] + "ing")
         if not raw:
             return []
         return self.map_phonemes(raw, "en")
+
+    def split_known_subwords(self, word):
+        """把词典里没有的词拆成若干词典里有的子词；拆不动返回 None。
+
+        规则保守到不会造音：
+          * 只拆纯字母词（撇号、连字符、数字不拆，避免把 don't 拆成 don + t）；
+          * 每段至少 MIN_SPLIT_PART 个字母，段数不超过 MAX_SPLIT_PARTS；
+          * 必须完整覆盖整个词，每段都要在英文词典里；
+          * 段数最少优先；同段数时让最短的段尽量长（heart+breaker 而不是
+            heartbreak+er：两段都两段，后者把一个单词切成 9+2，音会断在错的地方）。
+        """
+        key = str(word or "").strip().lower()
+        if len(key) < MIN_SPLIT_WORD or not re.fullmatch(r"[a-z]+", key):
+            return None
+        n = len(key)
+        best = [None] * (n + 1)
+        best[n] = ()
+
+        def rank(parts):
+            return (len(parts), -min(len(part) for part in parts))
+
+        for i in range(n - 1, -1, -1):
+            choice = None
+            for j in range(n, i + MIN_SPLIT_PART - 1, -1):
+                part = key[i:j]
+                if len(part) < MIN_SPLIT_PART or part not in self.word_dict:
+                    continue
+                rest = best[j]
+                if rest is None:
+                    continue
+                candidate = (part,) + rest
+                if len(candidate) > MAX_SPLIT_PARTS:
+                    continue
+                if choice is None or rank(candidate) < rank(choice):
+                    choice = candidate
+            best[i] = choice
+        parts = best[0]
+        return parts if parts and len(parts) > 1 else None
 
     @staticmethod
     def split_onset(phones):
@@ -210,18 +299,69 @@ class ScoreConverter:
         return at
 
     @staticmethod
-    def _rest(dur):
-        return {"notes": [(None, round(dur, 4))], "onset": [], "final": [], "rest": True}
+    def _rest(dur, diagnostic=None, at=None):
+        rest = {"notes": [(None, round(dur, 4))], "onset": [], "final": [], "rest": True}
+        if diagnostic:
+            rest["diagnostic"] = diagnostic
+        if at is not None:
+            rest["at"] = round(float(at), 4)
+        return rest
 
     @staticmethod
     def _has_sung(syllables):
         return any(not s["rest"] for s in syllables)
 
-    def _syllables(self, items, reading_at):
+    def _place_hosts(self, syllables):
+        """给停顿后面那个字的清声母安排落脚点。
+
+        只处理字头确实要转移的停顿：英文、浊响音、没有声母的音节一律不碰，
+        模型输入保持原样。连续多个休止（含空词延音）当一整段静音看，字头落在
+        整段末尾，避免末尾那段太短或没有归属时字头被挤回前一个字。
+        段首留白不在这里处理，仍由句首机制负责。
+        """
+        placed, i, sung, total_count = [], 0, False, len(syllables)
+        while i < total_count:
+            syl = syllables[i]
+            if not syl["rest"]:
+                placed.append(syl)
+                sung = True
+                i += 1
+                continue
+            j = i
+            while j < total_count and syllables[j]["rest"]:
+                j += 1
+            run = syllables[i:j]
+            nxt = syllables[j] if j < total_count else None
+            movable = bool(
+                sung and nxt and nxt["onset"]
+                and not all(self.is_sonorant(p) for p in nxt["onset"])
+            )
+            span = round(sum(d for rest in run for _, d in rest["notes"]), 6)
+            if not movable or span < ONSET_HOST_MIN + ONSET_HOST_TAIL:
+                placed.extend(run)
+                i = j
+                continue
+            host = round(min(ONSET_HOST_LEN, span - ONSET_HOST_TAIL), 6)
+            silence = round(span - host, 6)
+            hosted = self._rest(host)
+            hosted["host"] = True
+            if silence > 0:
+                diagnostic = next((r.get("diagnostic") for r in run if r.get("diagnostic")), None)
+                at = next((r.get("at") for r in run if r.get("at") is not None), None)
+                placed.append(self._rest(silence, diagnostic, at))
+            placed.append(hosted)
+            i = j
+        syllables[:] = placed
+
+    def _syllables(self, items, reading_at, dropped=None, strict=True):
         """第一遍：拆音节。一个音节 = 一个词，可能跨多个音符（拖腔）。
 
         中英混排时按歌词里的原始顺序取词：汉字走拼音读音，英文词走整词查表。
+        `strict=False` 时，词表查不到读音的字只丢这个字、音的时间照旧，并把
+        丢掉的字记进 `dropped`（不连累整句，也不静默）。
         """
+        if dropped is None:
+            dropped = []
         syllables, text = [], []
         has_latin = False
         cursor = 0.0
@@ -234,12 +374,17 @@ class ScoreConverter:
                 cursor = start + dur
                 continue
             if not lyric:
-                # 拖腔：并入上一个音节的音符，不新增词
+                # 拖腔：并入上一个音节的音符，不新增词。若它前面刚插了休止，
+                # 这个空词就没有归属：不能静默吞掉它的时长，否则后面的音符
+                # 会整体前移；保留等长静音并标记，便于定位和测试。
                 if syllables and not syllables[-1]["rest"]:
                     syllables[-1]["notes"].append((int(midi), round(dur, 4)))
+                else:
+                    syllables.append(self._rest(dur, "orphan-sustain", start))
                 cursor = start + dur
                 continue
             units = []
+            unreadable = []
             readings = list(reading_at.get(index, []))
             han_seen = 0
             for match in TOKEN.finditer(lyric):
@@ -254,8 +399,29 @@ class ScoreConverter:
                     phones = self.phonemes_from_reading(reading)
                 if phones:
                     units.append((tok, phones, latin))
+                else:
+                    # 不许静默删词：唱不出来的词连同它的位置一起报出去。
+                    unreadable.append(tok)
+            if unreadable:
+                where = "、".join(f"「{tok}」（{start:.2f} 秒）" for tok in unreadable)
+                if strict:
+                    raise ValueError(
+                        f"{where} 没有可唱的音素：声库词典查不到，也无法可靠拆成已知子词。"
+                        "请改写这个词，或换一个有相应读音的声库"
+                    )
+                for tok in unreadable:
+                    dropped.append({"word": tok, "at": round(start, 4)})
             if not units:
-                raise ValueError(f"「{lyric}」没有可唱的音素（声库音素表里查不到读音）")
+                if strict:
+                    raise ValueError(f"「{lyric}」没有可唱的音素（声库音素表里查不到读音）")
+                # 这个音一个字也唱不出来：它仍占原来的时间，前面的字按延音接上，
+                # 前面没有字就留等长静音（时间一秒不吞）。
+                if syllables and not syllables[-1]["rest"]:
+                    syllables[-1]["notes"].append((int(midi), round(dur, 4)))
+                else:
+                    syllables.append(self._rest(dur, "orphan-sustain", start))
+                cursor = start + dur
+                continue
             step = dur / len(units)
             for grapheme, phones, latin in units:
                 if latin:
@@ -273,32 +439,64 @@ class ScoreConverter:
             cursor = start + dur
         return syllables, text, has_latin
 
-    def build_from_score(self, score, max_seconds=300):
+    def build_from_score(self, score, max_seconds=300, strict=True, dropped=None):
         """外部音符 → (notes, text, lang)。"""
         items = self._parse_items(score)
         if not items:
             return [], "", "zh"
         reading_at = self._readings_by_index(items)
-        syllables, text, has_latin = self._syllables(items, reading_at)
+        syllables, text, has_latin = self._syllables(items, reading_at, dropped, strict)
+
+        # 停顿末尾给下一个字的清声母留位置（只动确实要转移的地方）。
+        self._place_hosts(syllables)
 
         # 首字的清声母前面补一个短休止，否则它会挤占第一个音符的时长；
         # 浊响音本身带音高，留在本音符开头即可。
         first = next((i for i, s in enumerate(syllables) if not s["rest"]), None)
-        if first is not None and syllables[first]["onset"] and not all(
+        # 前面已经有休止（包括调用方给的）时不需要再补：那段空隙已经够清声母用，
+        # 再补一段只会把这一句整体推晚。
+        if first == 0 and syllables[first]["onset"] and not all(
             self.is_sonorant(p) for p in syllables[first]["onset"]
         ):
-            syllables.insert(first, self._rest(LEADING_REST_SEC))
+            leading = self._rest(LEADING_REST_SEC)
+            # 这段休止不是谱面内容，是引擎为了让清声母不占音符时长额外加的；
+            # 标记出来，转换结果与调用方才能只把这段前移/裁掉。
+            leading["leading"] = True
+            syllables.insert(first, leading)
 
         # 第二遍：每个词 = 自己的韵母 + 下一个字的清声母（浊响音留在下一个字开头）
+        #
+        # 字头只借给紧挨着的下一个音节。中间隔着够长的停顿时不借，改由那段停顿
+        # 末尾留出的位置（_gap_rests 的 host）唱歌头；否则字头会被搬到上一个字的
+        # 结尾，隔着停顿听起来像串到前一句，本字反而丢了声母。短停顿仍然是跨过去
+        # 借，保持连唱。
+        sung_so_far = False
         for i, syl in enumerate(syllables):
             word = ["SP"] if syl["rest"] else list(syl["onset"]) + list(syl["final"])
+            if syl["rest"]:
+                # 段首留白（预卷 / 调用方给的静音）和句首休止照旧接管首字声母；
+                # 段内普通休止不接管，只有停顿末尾的专用位置可以。
+                may_take = bool(syl.get("leading") or syl.get("host") or not sung_so_far)
+            else:
+                sung_so_far = True
+                may_take = True
+            if not may_take:
+                syl["word"] = word
+                continue
+            target = None
             for nxt in syllables[i + 1:]:
                 if nxt["rest"]:
+                    if syl["rest"] or nxt.get("host"):
+                        break
+                    # 短停顿：维持原来的连唱做法，跨过去借字头。
                     continue
-                if nxt["onset"] and not all(self.is_sonorant(p) for p in nxt["onset"]):
-                    word = word + nxt["onset"]
-                    nxt["onset"] = []
+                target = nxt
                 break
+            if target is not None and target["onset"] and not all(
+                self.is_sonorant(p) for p in target["onset"]
+            ):
+                word = word + target["onset"]
+                target["onset"] = []
             syl["word"] = word
 
         # 第三遍：铺成音符。一个音节跨多个音符时只有第一个带音素，其余标连音。
@@ -310,13 +508,19 @@ class ScoreConverter:
                 # 17 dB on a single-phoneme slur across three notes (measured
                 # 2026-11-28: -48.9 dBFS held vs -21.9 dBFS re-sung). Repeating
                 # the syllable keeps the level and the pitch contour readable.
-                notes.append({
+                note = {
                     "phones": list(syl["word"]),
                     "midi": midi,
                     "dur": dur,
                     "rest": midi is None,
                     "slur": 0,
-                })
+                }
+                if syl.get("diagnostic"):
+                    note["diagnostic"] = syl["diagnostic"]
+                    note["at"] = syl.get("at")
+                if syl.get("leading"):
+                    note["leading"] = True
+                notes.append(note)
 
         # 超长按音符边界截断，并去掉结尾休止
         total, kept = 0.0, []
@@ -325,7 +529,7 @@ class ScoreConverter:
                 break
             kept.append(note)
             total += note["dur"]
-        while kept and kept[-1]["rest"]:
+        while kept and kept[-1]["rest"] and not kept[-1].get("diagnostic"):
             kept.pop()
         lang = "en" if has_latin else "zh"
         return kept, " ".join(text) if has_latin else "".join(text), lang
@@ -352,9 +556,26 @@ class ScoreConverter:
             "note_dur": " ".join(str(d) for d in note_dur),
         }
 
-    def convert(self, score, max_seconds=300):
-        notes, text, lang = self.build_from_score(score, max_seconds)
-        return self.build_ds(notes, text, lang), notes, text, lang
+    def convert(self, score, max_seconds=300, strict=True, dropped=None):
+        """外部音符 → (DS 段落, 内部音符, 文本, 语言)。
+
+        `strict=False` 时词表查不到的字只丢那个字、不丢整句；丢掉的字连同
+        时间进 `ds["dropped_words"]`，调用方据此提示，唱不了的字不会悄悄消失。
+        """
+        notes, text, lang = self.build_from_score(score, max_seconds, strict, dropped)
+        ds = self.build_ds(notes, text, lang)
+        # 句首清声母前补的真实额外时长：调用方按它把整段前移（或由引擎裁掉），
+        # 不能当成谱面里的休止；没有补时是 0。
+        ds["leading_rest_sec"] = round(self.leading_rest_sec(notes), 4)
+        if dropped:
+            ds["dropped_words"] = [dict(item) for item in dropped]
+        return ds, notes, text, lang
+
+    @staticmethod
+    def leading_rest_sec(notes):
+        if notes and notes[0].get("leading"):
+            return float(notes[0]["dur"])
+        return 0.0
 
 
 def split_phrases(score):

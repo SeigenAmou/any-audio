@@ -7,12 +7,39 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 
 import { RECOMMENDED_FONTS } from '../src/audio/fonts.js'
 import { builtInCatalog } from '../src/audio/vst3-catalog.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const source = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+// Build from source in memory, like the release build does, instead of reading
+// lib/client.js: this worktree is shared with other sessions, and lib/ carries
+// whatever they last built. A test must see this checkout's sources.
+const built = await build({
+  entryPoints: [join(root, 'src/client/index.js')],
+  bundle: true,
+  write: false,
+  format: 'iife',
+  globalName: '__AnyAudioClient',
+  target: ['chrome120'],
+  platform: 'browser',
+  external: ['react', 'react/jsx-runtime', 'react-dom'],
+  charset: 'utf8',
+  logLevel: 'silent',
+})
+const bundled = built.outputFiles[0].text
+const source = `window.__ModuleLoader__.load({ id: 'dsh-any-audio', factory: require => {
+  const module = { exports: {} }
+  const exports = module.exports
+  ${bundled}
+  const mod = __AnyAudioClient
+  exports.name = mod.name
+  exports.apply = mod.apply
+  exports.inject = mod.inject
+  exports.__test = mod.__test
+  return module.exports
+} })`
 
 const react = {
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
@@ -34,7 +61,7 @@ const mod = entry.factory((id) => {
   throw new Error(`unexpected require(${JSON.stringify(id)})`)
 })
 
-const { FontsTab, FxLibTab, TtsTab, SingingTab, Guide, NarrationStep, SingingStep, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, onboardedVersion, primeOnboardingConfig, primeOnboardingTts } = mod.__test
+const { FontsTab, FxLibTab, TtsTab, SingingTab, AdvancedTab, ToolSwitches, Guide, NarrationStep, SingingStep, EarsStep, installedSourceCount, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, ONBOARDING_STEPS, onboardedVersion, primeOnboardingConfig, primeOnboardingTts } = mod.__test
 const { jobFailure, setLanguage } = mod.__test
 
 // The page renders in the machine's language by default, and a CI runner is
@@ -497,26 +524,24 @@ step('the narration step tells the truth about each engine', () => {
   assert.ok(render('edge', base()).includes('免费'), 'Edge should say it is free')
 })
 
-step('the guide runs six steps', () => {
+step('the guide runs seven steps', () => {
   primeOnboardingConfig({ ui: { onboardedVersion: 0 } })
   const welcome = Guide()
   assert.equal(welcome.props.step, 1, 'the welcome step should be step 1')
-  // The counter lives inside the dialog component, so it is read from the built
-  // bundle rather than from the element tree.
-  assert.ok(source.includes('${step} / 6'), 'the counter should say six steps')
-  // Every step must be reachable: singing sits between narration and the finish,
-  // and each one names the step it is.
+  assert.equal(ONBOARDING_STEPS, 7, 'the ears step makes seven')
+  // Every step must be reachable, and each one names the step it is.
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
-  for (const count of [1, 2, 3, 4, 5, 6]) {
+  assert.ok(onboarding.includes('${step} / ${ONBOARDING_STEPS}'), 'the counter must follow ONBOARDING_STEPS')
+  for (const count of [1, 2, 3, 4, 5, 6, 7]) {
     assert.ok(new RegExp(`step: ${count}\\b`).test(onboarding), `step ${count} is missing its counter`)
   }
 })
 
 step('the singing step sits after narration, is skippable and reuses the shared install', () => {
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
-  const narrationAt = onboarding.indexOf('step: 4')
-  const singingAt = onboarding.indexOf('step: 5')
-  const finishAt = onboarding.indexOf('step: 6')
+  const narrationAt = onboarding.indexOf('step: 5')
+  const singingAt = onboarding.indexOf('step: 6')
+  const finishAt = onboarding.indexOf('step: 7')
   assert.ok(narrationAt > 0 && singingAt > narrationAt && finishAt > singingAt, 'singing must be between narration and finish')
 
   // Not installed, no job yet: the step is arranged status → Step 1 install
@@ -555,16 +580,130 @@ step('the singing step shows the same three voicebank download sources', () => {
   assert.ok(onboarding.includes('VoicebankDownloadLinks'), 'the guide must reuse the shared download links')
 })
 
+step('the ears step comes with an introduction and an install that can be skipped', () => {
+  const status = {
+    ok: true,
+    schema: 2,
+    base: { installed: false, mb: 185.1 },
+    ready: { separate: false, transcribe: false, 'transcribe-zh': false, score: false },
+  }
+  const tree = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
+  const body = text(tree)
+  assert.equal(tree.props.title, '装耳朵', 'the ears step must name itself')
+  assert.ok(body.includes('翻唱'), 'the introduction must say what the ears are for')
+  assert.ok(body.includes('和唱歌、VST3 互不影响'), 'the introduction must say they are independent')
+  assert.ok(body.includes('耳朵基础环境'), 'the base must be named as the ears base environment')
+  assert.ok(findClickable(tree, '安装耳朵'), 'the install button is missing')
+  assert.ok(findClickable(tree, '跳过'), 'the step must be skippable on its own')
+
+  // The button calls the injected callback, which Guide wires to the shared route.
+  let installed = false
+  const wired = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => { installed = true }, onClose: () => {}, onNext: () => {} })
+  findClickable(wired, '安装耳朵').props.onClick()
+  assert.equal(installed, true, 'the install button must call onInstall')
+
+  // Everything installed: nothing left to install, only a way forward.
+  const done = EarsStep({
+    status: {
+      ok: true,
+      schema: 2,
+      base: { installed: true },
+      ready: { separate: true, transcribe: true, 'transcribe-zh': true, score: true },
+    },
+    job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {},
+  })
+  assert.equal(findClickable(done, '安装耳朵'), null, 'a ready install must not offer installing again')
+  assert.ok(findClickable(done, '下一步'), 'a ready install moves on')
+
+  // A failed download must not hide the button the person needs to press again.
+  const failed = EarsStep({ status, job: { status: 'error', error: 'network' }, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
+  assert.ok(findClickable(failed, '重试'), 'a failed install offers a retry')
+  assert.ok(findClickable(failed, '下一步'), 'and the step stays skippable after a failure')
+
+  const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
+  assert.ok(onboarding.includes("api('/ears/install'"), 'the guide must reuse the shared ears install route')
+  assert.ok(onboarding.includes("api('/ears/status'"), 'the guide must read the shared ears status route')
+  // The ears come last, after the sound sources, the packs, narration and
+  // singing: the download is the largest, and it must not be the first thing a
+  // new person meets. Branch order inside Guide, not component definition order.
+  const sourcesAt = onboarding.indexOf('if (step === 1)')
+  const packAt = onboarding.indexOf('if (step === 2)')
+  const narrationAt = onboarding.indexOf('if (step === 3)')
+  const singingAt = onboarding.indexOf('if (step === 4)')
+  const earsAt = onboarding.indexOf('if (step === 5)')
+  const doneAt = onboarding.indexOf("title: t('完成')")
+  assert.ok(sourcesAt > 0 && packAt > sourcesAt, 'the packs follow the sound sources')
+  assert.ok(narrationAt > packAt && singingAt > narrationAt, 'narration then singing')
+  assert.ok(earsAt > singingAt, 'the ears come after singing')
+  assert.ok(doneAt > earsAt, 'the ears are the second to last step, the finish screen is last')
+  assert.ok(/items: \['base', 'separate', 'score', dictation\]/.test(onboarding),
+    'the guide installs one language of dictation')
+  assert.ok(/language\(\) === 'zh' \? 'transcribe-zh' : 'transcribe'/.test(onboarding),
+    'the interface language picks which dictation pack is installed')
+})
+
+step('the ears step asks for one reload instead of showing a stale host as empty', () => {
+  // The shape a host that started before this release answers: no per-language
+  // dictation at all. The step must not present that as "not installed", and it
+  // must not offer an install the old host cannot perform.
+  const oldShape = {
+    ok: true,
+    base: { installed: true },
+    components: [
+      { id: 'separate', installed: true },
+      { id: 'transcribe', installed: true },
+      { id: 'score', installed: true },
+    ],
+    ready: { separate: true, transcribe: true, score: true },
+  }
+  const tree = EarsStep({ status: oldShape, job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
+  const body = text(tree)
+  assert.ok(/重启一次 DSH/.test(body), 'the step names the reload')
+  assert.ok(!/已安装/.test(body), 'no per-component verdict is invented from an old shape')
+  assert.equal(findClickable(tree, '安装耳朵'), null, 'the old host must not be asked to install again')
+  assert.ok(findClickable(tree, '下一步') || findClickable(tree, '跳过'), 'the step stays skippable')
+})
+
+step('the source step counts SF2 banks and VST3 instruments once each', () => {
+  // A machine with three banks and four instruments is seven sources. The same
+  // VST3 path seen twice (case differences) and the same SF2 path seen twice via
+  // two font folders must not be counted twice.
+  const fonts = {
+    rows: [
+      { path: 'C:/fonts/A.sf2' },
+      { path: 'C:/fonts/B.sf2' },
+      { path: 'C:/fonts/C.sf3' },
+      { path: 'C:/fonts/a.sf2' },
+    ],
+  }
+  const vst3 = {
+    plugins: [
+      { id: 'dexed', plugin: 'C:/VST3/Dexed.vst3', installed: true },
+      { id: 'dexed-again', plugin: 'c:/vst3/dexed.vst3', installed: true },
+      { id: 'grand-piano', plugin: 'C:/VST3/Grand Piano.vst3', installed: true },
+      { id: 'bass', plugin: 'C:/VST3/Bass.vst3', installed: true },
+      { id: 'guitar', plugin: 'C:/VST3/Guitar.vst3', installed: true },
+      { id: 'missing', plugin: 'C:/VST3/Missing.vst3', installed: false },
+    ],
+  }
+  assert.deepEqual(installedSourceCount(fonts, vst3), { total: 7, sf2: 3, vst3: 4 })
+  assert.deepEqual(installedSourceCount(null, null), { total: 0, sf2: 0, vst3: 0 })
+  const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
+  assert.ok(onboarding.includes('已安装 {0} 个音源（SF2 {1} 个、VST3 {2} 个）'), 'the guide must show both counts')
+  assert.ok(onboarding.includes("api('/vst3/list')"), 'the count needs the VST3 list')
+  assert.ok(!onboarding.includes('已安装 {0} 个音源\', fonts.rows.length'), 'the old SF2-only count must be gone')
+})
+
 step('the onboarding version was raised so old users see the singing step', () => {
-  assert.ok(ONBOARDING_VERSION >= 3, `the version must include the singing step, got ${ONBOARDING_VERSION}`)
-  assert.equal(onboardedVersion({ ui: { onboardedVersion: 2 } }) >= ONBOARDING_VERSION, false, 'a v2 record must not count as done')
+  assert.ok(ONBOARDING_VERSION >= 4, `the version must include the ears step, got ${ONBOARDING_VERSION}`)
+  assert.equal(onboardedVersion({ ui: { onboardedVersion: 3 } }) >= ONBOARDING_VERSION, false, 'a v3 record must not count as done')
 })
 
 step('nothing still points at a tab that was renamed or removed', async () => {
   const files = [
     join(root, 'src', 'client', 'onboarding.js'),
     join(root, 'src', 'client', 'i18n.js'),
-    join(root, 'src', 'skills', 'anyaudio-clipbay.md'),
+    join(root, 'src', 'skills', 'anyaudio.md'),
     join(root, 'src', 'tools', 'sfx.js'),
     join(root, 'README.md'),
     join(root, 'README.zh-CN.md'),
@@ -631,6 +770,82 @@ step('the diagnostics tab is gone and its actions live under Advanced', () => {
   assert.ok(!source.includes('诊断'), 'the diagnostics tab must be gone')
   assert.ok(source.includes('重新播放引导'), 'replay must still be reachable')
   assert.ok(source.includes('音源搜索目录'), 'the font folders must still be reachable')
+})
+
+step('the advanced tab shows six tool switches that save on their own, and project has none', () => {
+  const state = { config: { tools: { music: true, sfx: true, tts: false, sing: false, ears: true, sources: true } } }
+  const tree = ToolSwitches({ state, reload: () => {}, notify: () => {} })
+  const labels = []
+  walk(tree, (element) => { if (typeof element.props?.label === 'string') labels.push(element.props.label) })
+  // The exact order is the switch list's order: adding the ears must not have
+  // moved or dropped any of the five that were already there.
+  assert.deepEqual(
+    labels.filter((label) => label.startsWith('音乐') || label.startsWith('音效') || label.startsWith('配音')
+      || label.startsWith('唱歌') || label.startsWith('耳朵') || label.startsWith('音源')),
+    ['音乐（anyaudio_music）', '音效（anyaudio_sfx）', '配音（anyaudio_tts）', '唱歌（anyaudio_sing）',
+      '耳朵（anyaudio_ears）', '音源（anyaudio_sources）'],
+    `the switch list changed: ${labels.join(' | ')}`,
+  )
+  assert.ok(!labels.some((label) => label.includes('project')), 'there must be no project switch: the project is always available')
+  assert.ok(!labels.some((label) => label.includes('anyaudio_project')), 'project must not be listed as switchable')
+  const checkboxes = []
+  const collect = (element) => {
+    if (typeof element?.type === 'function') {
+      try {
+        const rendered = element.type(element.props)
+        const inputs = []
+        const findInputs = (node) => {
+          if (Array.isArray(node)) { node.forEach(findInputs); return }
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'input' && node.props?.type === 'checkbox') inputs.push(node)
+          if (node.children) findInputs(node.children)
+        }
+        findInputs(rendered)
+        checkboxes.push(...inputs)
+      } catch { /* a component may need hooks */ }
+    }
+  }
+  walk(tree, collect)
+  assert.equal(checkboxes.length, 6, `expected six switches, got ${checkboxes.length}`)
+  assert.deepEqual(checkboxes.map((box) => box.props.checked), [true, true, false, false, true, true])
+  assert.equal(typeof checkboxes[2].props.onChange, 'function', 'a toggle must save immediately')
+  assert.ok(checkboxes.every((box) => typeof box.props.onChange === 'function'), 'every switch saves on its own')
+
+  // Turning the ears off must leave the other switches exactly as they were.
+  const earsOff = ToolSwitches({
+    state: { config: { tools: { music: true, sfx: true, tts: false, sing: false, ears: false, sources: true } } },
+    reload: () => {}, notify: () => {},
+  })
+  const offBoxes = []
+  const collectOff = (element) => {
+    if (typeof element?.type === 'function') {
+      try {
+        const rendered = element.type(element.props)
+        const inputs = []
+        const findInputs = (node) => {
+          if (Array.isArray(node)) { node.forEach(findInputs); return }
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'input' && node.props?.type === 'checkbox') inputs.push(node)
+          if (node.children) findInputs(node.children)
+        }
+        findInputs(rendered)
+        offBoxes.push(...inputs)
+      } catch { /* a component may need hooks */ }
+    }
+  }
+  walk(earsOff, collectOff)
+  assert.deepEqual(offBoxes.map((box) => box.props.checked), [true, true, false, false, false, true],
+    'only the ears switch follows its own setting')
+
+  const settingsSource = readFileSync(join(root, 'src', 'client', 'settings.js'), 'utf8')
+  assert.ok(/api\('\/config', \{ method: 'POST', body: \{ patch: \{ tools: \{ \[id\]: checked \} \} \} \}\)/.test(settingsSource), 'a toggle must patch only the tools section')
+
+  const advanced = AdvancedTab({ state: { ...state, fonts: { directories: [] } }, reload: () => {}, notify: () => {} })
+  let hasSwitches = false
+  walk(advanced, (element) => { if (element.type === ToolSwitches) hasSwitches = true })
+  assert.ok(hasSwitches, 'the switches must live inside the Advanced tab')
+  assert.ok(findClickable(advanced, '保存'), 'the raw JSON card keeps its own save button')
+  assert.equal(findClickable(tree, '保存'), null, 'the tool block must not add a second save button')
 })
 
 step('the narration page is one engine picker, one voice picker and a default line', () => {

@@ -8,10 +8,43 @@
  */
 import { h, Fragment, useState, useEffect, useCallback, useMemo, C, S, bytes, Btn, Field, TextInput, NumberInput, Select, Switch, Notice, Card, HelpTip } from './ui.js'
 import { t, jobFailure, detectLanguage, setLanguage, setLanguagePreference, language } from './i18n.js'
-import { api } from './api.js'
+import { api, API } from './api.js'
 import { BASE_PACK, DownloadLinks, VoicebankDownloadLinks, useVoicebankSources, installVoicebankZip } from './base-pack.js'
 
 const GITHUB_URL = 'https://github.com/cloudoyx/any-audio'
+
+/**
+ * Sponsors shown in the settings header.
+ *
+ * A list rather than one hard-coded link: more than one sponsor is expected, and
+ * adding one should be a line here, not a change to the rendering. `logo` is a
+ * file name under `src/client/assets/`, served by the plugin's own asset route —
+ * an external image URL would be blocked by the host CSP (`img-src 'self'`).
+ */
+const SPONSORS = [
+  { id: 'x6', label: 'X6.AI', logo: 'sponsor-x6ai.png', url: 'https://console.x6.ai/register?code=8QcbHz4B' },
+]
+
+/** The sponsor strip: a quiet label and the logos, each opening in the browser. */
+function SponsorStrip() {
+  return h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+    h('span', { style: { ...S.desc, fontSize: 11 } }, t('赞助')),
+    ...SPONSORS.map((item) => h('button', {
+      key: item.id,
+      type: 'button',
+      title: item.label,
+      onClick: () => window.open(item.url, '_blank', 'noopener,noreferrer'),
+      style: {
+        display: 'inline-flex', alignItems: 'center', padding: 0,
+        border: 'none', background: 'transparent', cursor: 'pointer', lineHeight: 0,
+      },
+    }, h('img', {
+      src: `${API}/assets/${item.logo}`,
+      alt: item.label,
+      style: { height: 28, width: 'auto', display: 'block' },
+    }))),
+  )
+}
 
 /** Category badge in front of a source name: VST3 blue, SF2 green. */
 function kindBadge(kind) {
@@ -1900,7 +1933,10 @@ function SingingTab({ state, reload, notify }) {
       const result = await installVoicebankZip(path)
       notify(t('声库已安装，刷新后即可选用'))
       setZipPath('')
-      await loadStatus()
+      const fresh = await loadStatus()
+      // The environment check itself passes on the old host; what cannot be
+      // reported there is the language pack. Say the reload, not "not installed".
+      if (earsStatusStale(fresh)) notify(t('宿主仍在用安装前的耳朵代码：重启一次 DSH 后再看这一页。'), 'error')
       await loadVoices()
       await reload()
     } catch (error) {
@@ -2021,6 +2057,435 @@ function SingingTab({ state, reload, notify }) {
           ),
         )
         : null,
+    ),
+  )
+}
+
+/**
+ * Ears (耳朵) settings: an independent environment, its own item list and its
+ * own switch, alongside sound sources and singing but dependent on neither.
+ *
+ * The four install items are ticked by the person — nothing is downloaded by
+ * opening a project or switching the tool on. Each row shows its own size, and
+ * the shared base is a row of its own, so "one click" never means "one blind
+ * 1.1 GB download".
+ */
+// Must equal EARS_STATUS_SCHEMA in src/audio/ears-install.js. The value is
+// copied instead of imported because that module carries node:fs and cannot be
+// part of a client bundle. A host that answers an older number is running code
+// from before this release; saying "not installed" there would be a lie about
+// files that are on disk, so the page asks for one reload instead.
+const EARS_STATUS_SCHEMA = 2
+
+/** True when the answering host predates the current status shape. */
+export function earsStatusStale(status) {
+  if (!status?.ok) return false
+  return Number(status.schema ?? 0) < EARS_STATUS_SCHEMA
+}
+
+const EARS_ITEM_TEXT = {
+  base: {
+    label: () => t('耳朵基础环境'),
+    desc: () => t('只供耳朵内部使用：独立的 Python 运行环境与依赖，和唱歌、VST3 各用一套，互不借用也不改版本。分轨、听写、识谱都要它。'),
+  },
+  separate: {
+    label: () => t('分轨（人声与其余）'),
+    desc: () => t('UVR-MDX-NET 把人声与其余声音分开，两条音频相加还原原曲。'),
+  },
+  transcribe: {
+    label: () => t('英文听写（Whisper Medium）'),
+    desc: () => t('英文用 Whisper Medium 听写，给每个词带时间。中文不走它，中文用下面那套 FunASR。'),
+  },
+  'transcribe-zh': {
+    label: () => t('中文听写（FunASR）'),
+    desc: () => t('中文用 FunASR 的 paraformer 组合（识别 + 断句 + 标点）听写，每个字带时间。它需要 torch 等重依赖，会单独装进耳朵目录下的一套环境里，不动已有的基础环境和英文听写。'),
+  },
+  score: {
+    label: () => t('识谱（GAME 1.0.3）'),
+    desc: () => t('把人声听成音符，并把词挂到音上，产出可改的带词谱。'),
+  },
+}
+
+/**
+ * The install rows for one status answer.
+ *
+ * Pure on purpose: the page fetches the status asynchronously, so the list has
+ * to be derivable without a component — that is also what makes it testable
+ * without a browser. The base is its own row and says it belongs to the ears
+ * alone, because "one click" must never look like one blind 1.1 GB download,
+ * and the shared environment must never be mistaken for the singing one.
+ */
+function earsInstallRows(status) {
+  if (!status?.ok) return []
+  // An older host cannot install or report the Chinese pack at all, and its
+  // component list would mislabel what is already on disk. No rows is the
+  // honest answer; the status card asks for the one reload that fixes it.
+  if (earsStatusStale(status)) return []
+  const rows = [{
+    id: 'base',
+    label: EARS_ITEM_TEXT.base.label(),
+    desc: EARS_ITEM_TEXT.base.desc(),
+    mb: status.base?.mb ?? null,
+    installed: Boolean(status.base?.installed),
+    detail: status.base?.runtimeInstalled && !status.base?.depsReady
+      ? t('运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。')
+      : '',
+  }]
+  for (const component of status.components ?? []) {
+    const text = EARS_ITEM_TEXT[component.id]
+    if (!text) continue
+    // A language pack whose own environment is missing is half installed, and
+    // the row says which half instead of a bare "not installed".
+    const env = component.env
+    const detail = env && !env.ready
+      ? (env.runtimeInstalled
+        ? t('中文环境在，但依赖没装完：重新安装这一项即可。')
+        : t('中文环境还没建：安装这一项会一起建好（独立的 Python 环境，不动基础环境）。'))
+      : ''
+    rows.push({
+      id: component.id,
+      label: text.label(),
+      desc: text.desc(),
+      mb: component.mb ?? null,
+      installed: Boolean(component.installed),
+      detail,
+      envReady: env ? Boolean(env.ready) : null,
+    })
+  }
+  return rows
+}
+
+/**
+ * What the install card shows for one status answer.
+ *
+ * Pure, so the interesting states are testable without a browser: a complete
+ * install hides the tick list (a list of things you already have is noise), a
+ * partial one shows only what is missing, and the installed rows stay reachable
+ * for removal. Nothing is hidden forever: the status card always offers the
+ * environment check and a way back into the list.
+ */
+export function earsInstallPlan(status, { managing = false, installing = false } = {}) {
+  const rows = earsInstallRows(status)
+  const missingRows = rows.filter((row) => !row.installed)
+  const installedRows = rows.filter((row) => row.installed)
+  const complete = rows.length > 0 && missingRows.length === 0
+  return {
+    rows,
+    missingRows,
+    installedRows,
+    complete,
+    // An empty list means "the host has not answered", not "all installed".
+    showPanel: rows.length > 0 && (!complete || managing || installing),
+  }
+}
+
+function EarsTab({ state, reload, notify }) {
+  const [form, setForm] = useState(() => (state?.config?.ears ? JSON.parse(JSON.stringify(state.config.ears)) : null))
+  const [status, setStatus] = useState(null)
+  const [job, setJob] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [selected, setSelected] = useState(() => new Set())
+  const [touched, setTouched] = useState(false)
+  // The full list is hidden once everything is installed; this is the way back
+  // to it for checks and removal.
+  const [managing, setManaging] = useState(false)
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const next = await api('/ears/status')
+      setStatus(next)
+      return next
+    } catch (error) {
+      setStatus({ ok: false, error: error.message })
+      return null
+    }
+  }, [])
+
+  useEffect(() => { void loadStatus() }, [loadStatus])
+  useEffect(() => {
+    if (!form && state?.config?.ears) setForm(JSON.parse(JSON.stringify(state.config.ears)))
+  }, [state, form])
+
+  // What is missing is the sensible first selection — but only until the person
+  // ticks something themselves, after which their choice is never overwritten.
+  // The Chinese pack stays unticked on purpose: it is the largest download in
+  // the product (its own environment plus 1.3 GB of models) and it only helps
+  // someone who actually has Chinese material. English keeps the old flow.
+  useEffect(() => {
+    if (touched || !status?.ok) return
+    const next = new Set()
+    if (!status.base?.installed) next.add('base')
+    for (const component of status.components ?? []) {
+      if (component.id === 'transcribe-zh') continue
+      if (!component.installed) next.add(component.id)
+    }
+    setSelected(next)
+  }, [status, touched])
+
+  // The install runs on the host, so reopening settings picks it up again.
+  useEffect(() => {
+    let cancelled = false
+    api('/jobs/active?kind=ears-install')
+      .then((data) => { if (!cancelled && data.job) setJob(data.job) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [])
+  useEffect(() => {
+    if (!job || job.status !== 'running') return undefined
+    const timer = setInterval(async () => {
+      try {
+        const data = await api(`/jobs?id=${encodeURIComponent(job.id)}`)
+        setJob(data.job)
+        if (data.job.status === 'done') {
+          notify(t('耳朵组件已安装'))
+          await loadStatus()
+          await reload()
+        }
+        if (data.job.status === 'error') notify(jobFailure(data.job), 'error')
+      } catch (error) {
+        notify(error.message, 'error')
+        setJob(null)
+      }
+    }, 800)
+    return () => clearInterval(timer)
+  }, [job, loadStatus, reload, notify])
+
+  if (!form) return null
+
+  async function save(patch) {
+    setBusy('save')
+    try {
+      const ears = { ...form, ...patch }
+      await api('/config', { method: 'POST', body: { patch: { ears } } })
+      setForm(ears)
+      notify(t('已保存为默认值（新任务生效，正在运行的任务不受影响）'))
+      await reload()
+    } catch (error) {
+      notify(error.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  function toggle(id, checked) {
+    setTouched(true)
+    setSelected((current) => {
+      const next = new Set(current)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  async function install() {
+    const items = [...selected].filter((id) => id !== 'base' || selected.size > 0)
+    if (items.length === 0) return
+    setBusy('install')
+    try {
+      const data = await api('/ears/install', { method: 'POST', body: { items } })
+      setJob(data.job)
+      notify(data.reused ? t('已有一个安装任务在进行') : t('安装已开始，关掉设置页后仍会继续'))
+    } catch (error) {
+      notify(error.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function check() {
+    setBusy('check')
+    try {
+      const data = await api('/ears/check')
+      if (data.ok && data.ok !== false && data.python) {
+        const missing = Object.entries(data.modules ?? {})
+          .filter(([, value]) => String(value).startsWith('missing'))
+          .map(([name]) => name)
+        if (missing.length === 0) notify(t('环境检查通过（{0}）', data.python))
+        else notify(t('缺少依赖：{0}', missing.join('、')), 'error')
+      } else {
+        const known = jobFailure({ errorCode: data.code, error: data.error })
+        notify(known || t('环境检查没有通过：{0}', data.error ?? t('未知原因')), 'error')
+      }
+      await loadStatus()
+    } catch (error) {
+      notify(jobFailure({ errorCode: error.code, error: error.message }) || error.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function remove(items) {
+    if (!items?.length) return
+    const labels = items.map((id) => EARS_ITEM_TEXT[id]?.label() ?? id).join('、')
+    if (!window.confirm(t('移除「{0}」？只会删除耳朵自己下载的文件，其他插件和工程不受影响。', labels))) return
+    setBusy('remove')
+    try {
+      const data = await api('/ears/remove', { method: 'POST', body: { items } })
+      if (data.ok === false) notify(data.error ?? t('移除失败'), 'error')
+      else notify(t('已移除所选文件'))
+      setTouched(false)
+      setManaging(false)
+      await loadStatus()
+    } catch (error) {
+      notify(error.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const installing = Boolean(job && job.status === 'running')
+  const percent = job && job.total ? (job.received / job.total) * 100 : null
+  // `ready.transcribe` says "dictation works in some accepted language"; the
+  // chips and the checklist want to know which one, so they read the per-language
+  // flags instead of that summary.
+  const earsItemIds = ['separate', 'transcribe', 'transcribe-zh', 'score']
+  const readyOf = (id) => {
+    if (id === 'transcribe') return Boolean(status?.transcribe?.en?.ready ?? status?.ready?.transcribe)
+    if (id === 'transcribe-zh') return Boolean(status?.transcribe?.zh?.ready ?? status?.ready?.['transcribe-zh'])
+    return Boolean(status?.ready?.[id])
+  }
+  // One dictation language is enough to be usable: the chips above say which
+  // one, and asking for both would keep a Chinese-only machine "not ready"
+  // forever.
+  const dictationReady = readyOf('transcribe') || readyOf('transcribe-zh')
+  const ready = Boolean(status?.ok && status.base?.installed
+    && status.ready?.separate && status.ready?.score && dictationReady)
+  // A host that still runs the pre-release code cannot report the Chinese pack,
+  // and its old list would read as "Chinese is not installed" while the files
+  // sit on disk. That is a reload state, and it is said in those words.
+  const staleHost = earsStatusStale(status)
+  const plan = earsInstallPlan(status, { managing, installing })
+  const { missingRows, installedRows, complete, showPanel } = plan
+  const freeGb = status?.disk?.freeBytes ? (status.disk.freeBytes / (1024 ** 3)).toFixed(1) : null
+  const missingReady = status?.ok
+    ? [
+      ...['separate', 'score'].filter((id) => !readyOf(id)).map((id) => EARS_ITEM_TEXT[id].label()),
+      ...(dictationReady ? [] : [t('听写（中文或英文任一种）')]),
+    ]
+    : []
+  const checkButton = h(Btn, { disabled: busy === 'check' || installing, onClick: check }, t('检查环境'))
+
+  return h(Fragment, null,
+    h(Card, {
+      title: t('耳朵状态'),
+      desc: t('耳朵负责听：分轨、听写、识谱对齐。它只用自己的「耳朵基础环境」，和唱歌、VST3 各自独立、互不影响；不装耳朵时其他功能照常可用。'),
+    },
+      status?.ok
+        ? h(Fragment, null,
+          staleHost
+            ? h(Fragment, null,
+              h('div', { style: S.chip }, t('需要重新加载一次')),
+              h('div', { style: S.desc }, t('正在运行的宿主还在用安装前的耳朵代码，它报不出中文听写的真实状态——磁盘上已经装好的模型和环境不受影响，也不需要重装。重启一次 DSH（或重新加载 AnyAudio 插件）后再打开这一页即可。')),
+            )
+            : h(Fragment, null,
+              h('div', { style: S.row },
+                h('span', { style: S.chip }, t('耳朵基础环境：{0}', status.base?.installed ? t('已安装') : t('未安装'))),
+                ...earsItemIds.map((id) => h('span', { key: id, style: S.chip },
+                  `${EARS_ITEM_TEXT[id].label()}：${readyOf(id) ? t('已安装') : t('未安装')}`)),
+              ),
+              h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('耳朵基础环境'))),
+            ),
+          status.transcribe?.legacy?.installed && !status.transcribe?.compliant
+            ? h('div', { style: S.desc }, t('这台机器上还留着旧的 Whisper small（兼容用）：能出词，但它不是达标配置——中文应为 FunASR，英文应为 Whisper Medium。'))
+            : null,
+          status.paths?.root ? h('div', { style: S.mono }, t('存放位置：{0}', status.paths.root)) : null,
+          freeGb ? h('div', { style: S.desc }, t('该磁盘可用约 {0} GB', freeGb)) : null,
+          status.base?.runtimeInstalled && !status.base?.depsReady
+            ? h('div', { style: S.desc }, t('运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。'))
+            : null,
+          h('div', { style: S.row },
+            checkButton,
+            complete && !showPanel
+              ? h(Btn, { onClick: () => setManaging(true) }, t('管理安装'))
+              : null,
+          ),
+        )
+        : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
+    ),
+    showPanel
+      ? h(Card, {
+        title: complete ? t('管理耳朵文件') : t('按需勾选并一键安装'),
+        desc: complete
+          ? t('耳朵已经全部装好。需要腾空间时可以在这里单独移除；移除后随时能重装。')
+          : t('只列出还没装的。全部装完后这一块会自动收起，之后仍能在「耳朵状态」里检查和移除。'),
+      },
+        ...missingRows.map((row) => h('div', { key: row.id, style: { ...S.row, alignItems: 'flex-start', flexDirection: 'column', gap: 2, marginBottom: 8 } },
+          h(Switch, {
+            checked: selected.has(row.id),
+            onChange: (checked) => toggle(row.id, checked),
+            label: `${row.label}　${row.mb ? t('约 {0} MB', row.mb) : ''}`,
+            title: row.desc,
+          }),
+          h('span', { style: S.desc }, `${row.desc}${row.detail ? `　${row.detail}` : ''}`),
+        )),
+        installedRows.length && (complete || managing)
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 } },
+            h('span', { style: { ...S.label, color: C.muted } }, t('已安装的耳朵组件')),
+            ...installedRows.map((row) => h('div', { key: row.id, style: { ...S.row, alignItems: 'flex-start' } },
+              h('span', { style: { flex: 1, minWidth: 0 } },
+                h('span', { style: { fontWeight: 600 } }, row.label),
+                h('span', { style: S.desc }, `　${t('已安装')}${row.mb ? ` · ${t('约 {0} MB', row.mb)}` : ''}`),
+              ),
+              h(Btn, {
+                disabled: installing || busy === 'remove',
+                onClick: () => void remove([row.id]),
+              }, t('移除')),
+            )),
+          )
+          : null,
+        !complete && !managing && installedRows.length
+          ? h('div', { style: S.row },
+            h('span', { style: S.desc }, t('已安装 {0} 项', installedRows.length)),
+            h(Btn, { onClick: () => setManaging(true) }, t('管理已安装')),
+          )
+          : null,
+        h('div', { style: S.row },
+          missingRows.length
+            ? h(Btn, {
+              kind: 'primary',
+              disabled: installing || selected.size === 0 || busy === 'install',
+              onClick: install,
+            }, installing ? t('正在安装…') : t('安装所选'))
+            : null,
+          complete || managing
+            ? h(Btn, { disabled: installing, onClick: () => setManaging(false) }, t('收起管理'))
+            : null,
+        ),
+        job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { style: { ...S.row, justifyContent: 'space-between' } },
+            h('span', { style: S.label }, job.status === 'running'
+              ? `${t('正在安装')}${percent !== null ? ` ${Math.round(percent)}%` : ''}${job.message ? ` · ${job.message}` : ''}`
+              : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
+            job.total ? h('span', { style: S.mono }, `${bytes(job.received)} / ${bytes(job.total)}`) : null,
+          ),
+          h('div', { style: S.bar }, h('div', { style: S.barFill(percent ?? (job.status === 'done' ? 100 : 0)) })),
+        ) : null,
+      )
+      : null,
+    h(Card, {
+      title: t('听写与识别'),
+      desc: t('听写按语言各用一个模型：中文走 FunASR，英文走 Whisper Medium（达标配置）。指定语言能减少自动判断的误差；旧的 Whisper small 只会作为兼容兜底，不算达标。认为需要更干净的人声时，可以在工具调用里要求三遍分轨。'),
+    },
+      h('div', { style: S.row },
+        h(Field, { label: t('默认听写语言') },
+          h(Select, {
+            value: form.language,
+            onChange: (value) => void save({ language: value }),
+            options: [
+              { value: 'auto', label: t('自动判断') },
+              { value: 'zh', label: t('中文') },
+              { value: 'en', label: 'English' },
+            ],
+          }),
+        ),
+        h(Field, { label: t('CPU 线程') },
+          h(Select, {
+            value: String(form.threads),
+            onChange: (value) => void save({ threads: Number(value) }),
+            options: [2, 4, 6, 8].map((value) => ({ value: String(value), label: String(value) })),
+          }),
+        ),
+      ),
     ),
   )
 }
@@ -2319,6 +2784,33 @@ function SettingsTab({ state, reload, notify }) {
   )
 }
 
+const TOOL_SWITCHES = [
+  { id: 'music', label: () => t('音乐（anyaudio_music）'), desc: () => t('模型可用乐谱生成音乐') },
+  { id: 'sfx', label: () => t('音效（anyaudio_sfx）'), desc: () => t('本地音效库 + 线上 CC0 回退；已装的音效包不会删除，重新打开即可使用') },
+  { id: 'tts', label: () => t('配音（anyaudio_tts）'), desc: () => t('关闭后模型不再配音；已生成的配音不会删除') },
+  { id: 'sing', label: () => t('唱歌（anyaudio_sing）'), desc: () => t('关闭后模型不再唱歌；已装的声库不会删除') },
+  { id: 'ears', label: () => t('耳朵（anyaudio_ears）'), desc: () => t('关闭后模型不再分轨、听写、识谱；已下载的耳朵文件仍可在设置页管理') },
+  { id: 'sources', label: () => t('音源（anyaudio_sources）'), desc: () => t('查询与安装音源；关闭后需到设置页安装音源') },
+]
+
+function ToolSwitches({ state, reload, notify }) {
+  const values = state?.config?.tools || {}
+  async function toggle(id, checked) {
+    try {
+      await api('/config', { method: 'POST', body: { patch: { tools: { [id]: checked } } } })
+      await reload()
+    } catch (error) {
+      notify(error.message, 'error')
+    }
+  }
+  return h(Card, { title: t('工具开关'), desc: t('关掉用不上的工具，模型就看不到它，也不再为它占用上下文。下一轮对话生效。') },
+    TOOL_SWITCHES.map(item => h('div', { key: item.id, style: { ...S.row, alignItems: 'flex-start', flexDirection: 'column', gap: 2, marginBottom: 8 } },
+      h(Switch, { checked: values[item.id] !== false, onChange: checked => void toggle(item.id, checked), label: item.label(), title: item.desc() }),
+      h('span', { style: S.desc }, item.desc()),
+    )),
+  )
+}
+
 function AdvancedTab({ state, reload, notify }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState('')
@@ -2369,6 +2861,7 @@ function AdvancedTab({ state, reload, notify }) {
     }
   }
   return h(Fragment, null,
+    h(ToolSwitches, { state, reload, notify }),
     h(Card, { title: t('高级：原始配置'), desc: t('整个配置文件就是这一份 JSON，机器上所有 profile 共用。未知字段会在保存时被丢弃。') },
       h('textarea', { value: text, onChange: event => setText(event.target.value), rows: 18, style: { ...S.input, resize: 'vertical', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 } }),
       h('div', { style: S.row },
@@ -2423,6 +2916,7 @@ function Page() {
     { id: 'fxlib', label: t('音效'), render: () => h(FxLibTab, { state, reload, notify }) },
     { id: 'tts', label: t('配音'), render: () => h(TtsTab, { state, reload, notify }) },
     { id: 'singing', label: t('唱歌'), render: () => h(SingingTab, { state, reload, notify }) },
+    { id: 'ears', label: t('耳朵'), render: () => h(EarsTab, { state, reload, notify }) },
     { id: 'mix', label: t('混音'), render: () => h(MixTab, { state, reload, notify }) },
     { id: 'styles', label: t('风格'), render: () => h(StyleTab, { notify }) },
     { id: 'advanced', label: t('高级'), render: () => h(AdvancedTab, { state, reload, notify }) },
@@ -2476,6 +2970,8 @@ function Page() {
     h('div', { style: { ...S.row, gap: 8 } },
       h(Btn, { onClick: () => window.open(GITHUB_URL, '_blank', 'noopener,noreferrer') }, 'GitHub'),
       h('span', { style: S.desc }, t('喜欢的话给个 Star ⭐')),
+      h('span', { style: { flex: 1 } }),
+      h(SponsorStrip),
     ),
     h('div', { style: S.tabs }, tabs.map(item => h('button', { key: item.id, type: 'button', onClick: () => setTab(item.id), style: S.tab(item.id === tab) }, item.label))),
     active.render(),
@@ -2483,4 +2979,6 @@ function Page() {
   )
 }
 
-export { Page, FontsTab, FxLibTab, TtsTab, SingingTab }
+export {
+  Page, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, AdvancedTab, ToolSwitches,
+}

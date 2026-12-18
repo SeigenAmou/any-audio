@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { cp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
   FONT_EXTENSIONS,
   RECOMMENDED_FONTS,
@@ -28,6 +28,8 @@ import {
   singingRoot, singingStatus, VOICEBANK_SOURCES,
 } from '../audio/singing-install.js'
 import { gpuStatus, installGpuRuntime } from '../audio/singing-gpu.js'
+import { earsStatus, normalizeEarsItems, removeEarsInstall, runEarsInstall } from '../audio/ears-install.js'
+import { checkEarsPython } from '../audio/ears-process.js'
 import { encodeWav, peakOf, rmsOf, toDb } from '../audio/wav.js'
 import { learnStyleCard, listStyleCards, removeStyleCard } from '../tools/style.js'
 import { mergedCatalog, timbresFromPrograms } from '../audio/vst3-catalog.js'
@@ -79,6 +81,24 @@ export function setGpuInstallRunner(fn) {
 let gpuStatusProbe = gpuStatus
 export function setGpuStatusProbe(fn) {
   gpuStatusProbe = typeof fn === 'function' ? fn : gpuStatus
+}
+// The ears installer/remover/probe are injectable for the same reason: the
+// settings acceptance test drives the whole flow with no 900 MB download.
+let earsInstallRunner = runEarsInstall
+export function setEarsInstallRunner(fn) {
+  earsInstallRunner = typeof fn === 'function' ? fn : runEarsInstall
+}
+let earsRemoveRunner = removeEarsInstall
+export function setEarsRemoveRunner(fn) {
+  earsRemoveRunner = typeof fn === 'function' ? fn : removeEarsInstall
+}
+let earsStatusProbe = earsStatus
+export function setEarsStatusProbe(fn) {
+  earsStatusProbe = typeof fn === 'function' ? fn : earsStatus
+}
+let earsSelfCheck = checkEarsPython
+export function setEarsSelfCheck(fn) {
+  earsSelfCheck = typeof fn === 'function' ? fn : checkEarsPython
 }
 // Injectable VST3 runtime installer for offline route tests (same pattern as the
 // singing install runner above).
@@ -396,11 +416,18 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       fonts,
       ffmpeg: ffmpeg ? { path: ffmpeg.command, version: ffmpeg.version } : null,
       tts: {
-        providers: [
-          providerInfo('edge'),
-          providerInfo('mimo'),
-          providerInfo('deepseek'),
-        ],
+        providers: (() => {
+          const all = [providerInfo('edge'), providerInfo('mimo'), providerInfo('deepseek')]
+          let caps
+          try {
+            caps = ctx.get('hostCapabilities')
+          } catch {
+            caps = undefined
+          }
+          // 显式空数组 = 一项都不提供；不声明 = 不限。
+          const offered = Array.isArray(caps?.ttsProviders) ? new Set(caps.ttsProviders) : null
+          return offered ? all.filter((item) => offered.has(item.id)) : all
+        })(),
         edgeVoices: EDGE_VOICES,
         mimoVoices: MIMO_VOICES,
         deepseekVoices: DEEPSEEK_VOICES,
@@ -494,6 +521,85 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       return result
     }, 'singing GPU component')
     return { ok: true, job: publicJob(job), reused: false }
+  }
+
+  /** Ears: what of the independent listening environment is on disk. */
+  async function earsStatusRoute() {
+    try {
+      return { ok: true, ...(await earsStatusProbe()) }
+    } catch (error) {
+      return { ok: false, error: describeError(error) }
+    }
+  }
+
+  /** Ears: does the installed interpreter actually import what the worker uses. */
+  async function earsCheckRoute() {
+    try {
+      return { ok: true, ...(await earsSelfCheck()) }
+    } catch (error) {
+      return { ok: false, code: error?.code ?? 'CHECK_FAILED', error: describeError(error) }
+    }
+  }
+
+  /**
+   * Start (or join) an ears install job for the ticked items.
+   *
+   * The environment step ends with an import self-check: pip can report success
+   * and still leave a wheel that cannot load, and a person who was told
+   * "installed" should not discover otherwise on their first song.
+   */
+  async function earsInstallRoute(body) {
+    const running = runningJob('ears-install')
+    if (running) return { ok: true, job: publicJob(running), reused: true }
+    const items = normalizeEarsItems(body?.items ?? 'all')
+    if (items.length === 0) {
+      return { ok: false, code: 'BAD_ITEMS', error: 'select at least one item to install' }
+    }
+    const job = startJob('ears-install', async (current) => {
+      current.message = 'preparing'
+      const status = await earsInstallRunner({
+        items,
+        signal: current.abort.signal,
+        onProgress: (event) => {
+          if (event.received !== undefined) {
+            current.received = event.received
+            current.total = event.total ?? current.total
+          }
+          if (event.message) current.message = event.message
+          else if (event.phase) current.message = event.phase
+        },
+      })
+      if (items.includes('base')) {
+        current.message = 'checking the python environment'
+        const check = await earsSelfCheck()
+        if (!check.ok) {
+          const broken = Object.entries(check.modules ?? {})
+            .filter(([, value]) => String(value).startsWith('missing'))
+            .map(([name]) => name)
+          const failure = new Error(`耳朵环境不完整：${broken.join(', ') || 'unable to import the worker modules'}`)
+          failure.code = 'SELF_CHECK_FAILED'
+          failure.status = status
+          throw failure
+        }
+      }
+      current.message = 'ready'
+      return status
+    }, 'ears environment')
+    return { ok: true, job: publicJob(job), reused: false }
+  }
+
+  /** Remove only the ticked ears items; the base goes only when it is ticked. */
+  async function earsRemoveRoute(body) {
+    const items = normalizeEarsItems(body?.items ?? 'all', { withBase: false })
+    if (items.length === 0) {
+      return { ok: false, code: 'BAD_ITEMS', error: 'select at least one item to remove' }
+    }
+    try {
+      const status = await earsRemoveRunner({ items })
+      return { ok: true, items, status }
+    } catch (error) {
+      return { ok: false, error: describeError(error), code: error?.code ?? 'REMOVE_FAILED' }
+    }
   }
 
   /** Start (or join) a singing-environment install job. */
@@ -1175,20 +1281,64 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
    *
    * An `<img>` cannot send the client header, so this sits outside the gate the
    * same way the audio route does; the cross-site rejection above still applies.
+   *
+   * The name is matched against a whitelist rather than joined and normalised:
+   * this route reads from disk without the client header, so a `..` that slipped
+   * through would be a file read on any path the process can reach.
    */
+  const ASSET_TYPES = new Map([
+    ['.webp', 'image/webp'],
+    ['.png', 'image/png'],
+    ['.svg', 'image/svg+xml'],
+    ['.jpg', 'image/jpeg'],
+    ['.jpeg', 'image/jpeg'],
+  ])
+
+  /**
+   * Where the bundled pictures live, as seen from this module.
+   *
+   * Two candidates because this file is loaded two ways: straight from `src/`
+   * under DSH, and inlined into `bridge-bundle.mjs` under Codex / WorkBuddy.
+   * Bundling moves `import.meta.url` to the bundle, so `../client/assets/` stops
+   * pointing at the source tree — the second entry is the packaged layout
+   * (`runtime/<host>/bridge/` → `runtime/src/client/assets/`). Trying both keeps
+   * one code path for all three hosts instead of a build-time rewrite.
+   */
+  const ASSET_DIRS = [
+    new URL('../client/assets/', import.meta.url),
+    new URL('../../src/client/assets/', import.meta.url),
+  ]
+
+  async function readAsset(name) {
+    for (const dir of ASSET_DIRS) {
+      try {
+        return await readFile(new URL(name, dir))
+      } catch {
+        /* try the next layout */
+      }
+    }
+    return null
+  }
+
   async function assetRoute(res, name) {
-    try {
-      const buffer = await readFile(new URL(`../client/assets/${name}`, import.meta.url))
-      res.writeHead(200, {
-        'content-type': 'image/webp',
-        'content-length': buffer.length,
-        'cache-control': 'public, max-age=86400',
-      })
-      res.end(buffer)
-    } catch {
+    const type = ASSET_TYPES.get(extname(name).toLowerCase())
+    if (!type || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(name)) {
       res.writeHead(404, { 'content-type': 'text/plain' })
       res.end('asset not found')
+      return
     }
+    const buffer = await readAsset(name)
+    if (!buffer) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('asset not found')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': type,
+      'content-length': buffer.length,
+      'cache-control': 'public, max-age=86400',
+    })
+    res.end(buffer)
   }
 
   async function route(req, res) {
@@ -1203,8 +1353,8 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       await audioRoute(res, url.searchParams.get('id'))
       return
     }
-    if (method === 'GET' && path === `${PREFIX}/assets/hero.webp`) {
-      await assetRoute(res, 'hero.webp')
+    if (method === 'GET' && path.startsWith(`${PREFIX}/assets/`)) {
+      await assetRoute(res, path.slice(`${PREFIX}/assets/`.length))
       return
     }
     if (path.startsWith(`${PREFIX}/clipbay/`)) {
@@ -1247,6 +1397,12 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       } catch (error) {
         return json(res, 500, { ok: false, error: describeError(error) })
       }
+    }
+    if (method === 'GET' && path === `${PREFIX}/ears/status`) {
+      return json(res, 200, await earsStatusRoute())
+    }
+    if (method === 'GET' && path === `${PREFIX}/ears/check`) {
+      return json(res, 200, await earsCheckRoute())
     }
     if (method === 'GET' && path === `${PREFIX}/credentials`) return json(res, 200, await credentialsStatus({ provider: url.searchParams.get('provider') ?? undefined }))
     if (method === 'GET' && path === `${PREFIX}/sources/presets`) {
@@ -1438,6 +1594,8 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       if (path === `${PREFIX}/singing/install`) return json(res, 200, await singingInstallRoute(body))
       if (path === `${PREFIX}/singing/install-zip`) return json(res, 200, await singingInstallZipRoute(body))
       if (path === `${PREFIX}/singing/gpu-install`) return json(res, 200, await singingGpuInstallRoute(body))
+      if (path === `${PREFIX}/ears/install`) return json(res, 200, await earsInstallRoute(body))
+      if (path === `${PREFIX}/ears/remove`) return json(res, 200, await earsRemoveRoute(body))
       if (path === `${PREFIX}/sources/install`) return json(res, 200, await installSource(body))
       if (path === `${PREFIX}/sources/verify`) return json(res, 200, await verifySource(body))
       if (path === `${PREFIX}/sources/remove`) return json(res, 200, await removeSource(body))
@@ -1498,13 +1656,6 @@ export function registerAnyAudioRoutes(ctx, { log, workspaceRoot = process.cwd()
 }
 
 export const __routesTest = { startJob, fontState }
-
-
-
-
-
-
-
 
 
 

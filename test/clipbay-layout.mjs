@@ -93,40 +93,83 @@ test('the panel measures the composer instead of assuming a height', () => {
   assert.match(panel, /\[data-composer-seat\]/, 'the observer watches the composer seat')
 })
 
+test('the panel reserves only the part of the composer that really overlaps', () => {
+  // Reserving the composer's whole height was a double subtraction: the host
+  // already ends the view above the composer when the panel carries the overlay
+  // attribute, so at a 675px view a whole 52px track disappeared (8 rows, not 9).
+  // What is reserved now is the intersection of the two boxes, measured after
+  // paint — 0 when they do not overlap, the visible height when they do.
+  assert.equal(/COMPOSER_FALLBACK/.test(panel), false, 'no guessed band is left')
+  assert.match(panel, /const overlap = Math\.round\(panelBox\.bottom - seatBox\.top\)/, 'the overlap is measured, not assumed')
+  assert.match(panel, /setInset\(overlap > 0 \? overlap : 0\)/, 'and never goes negative')
+  const hook = panel.slice(panel.indexOf('function useComposerInset('), panel.indexOf('function ProjectShell('))
+  assert.match(hook, /observer\?\.observe\(seat\)/, 'the composer is watched for wrapping')
+  assert.match(hook, /observer\?\.observe\(panel\)/, 'and so is the panel, because the host can resize the view')
+  assert.match(hook, /addEventListener\('resize', read\)/, 'a plain resize still re-measures')
+  // A composer that moves without changing size (host re-layout, scroll) would
+  // slip past a resize observer — the box overlapped by 84px and the inset stayed 0.
+  assert.match(hook, /addEventListener\('scroll', read, true\)/, 'moving it is caught too')
+  // Still reserved on the root, so the last track never sits under the input.
+  assert.match(panel, /paddingBottom: composerInset/, 'the panel still keeps the band clear')
+  // A callback ref, not useRef: the panel paints a loading placeholder first, so a
+  // ref object is still null on the first effect — which bailed and never attached
+  // the listeners (measured: the composer overlapped by 84px and the inset stayed 0).
+  assert.match(panel, /const \[panelNode, setPanelNode\] = useState\(null\)/, 'it needs a handle on itself to measure')
+  assert.match(panel, /ref: setPanelNode,/, 'and the handle is attached to the root')
+  assert.match(panel, /function useComposerInset\(panel\)/, 'the effect takes the node, so it re-runs when the node appears')
+  assert.match(panel, /\}, \[panel\]\)/, 'and depends on that node')
+})
+
+test('icon and label sit on one centred line in the tool rows', () => {
+  // A <button> lays its children out on the text baseline, so a 14px glyph beside a
+  // 12px label rides a couple of pixels high on every icon+text control.
+  assert.match(panel, /const TOOL_BTN = \{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center'/, 'one shared rule')
+  for (const label of ['GLYPH.send', 'GLYPH.bin', 'GLYPH.panel', 'transport?.playing ? GLYPH.pause']) {
+    const at = panel.indexOf(`h(Glyph, { d: ${label}`)
+    assert.ok(at > 0, `${label} is rendered`)
+    const before = panel.slice(Math.max(0, at - 320), at)
+    assert.match(before, /\.\.\.TOOL_BTN/, `${label}'s button uses the shared rule`)
+  }
+})
+
 test('the panel clips its overflow so the frozen parts really stay put', () => {
   const head = panel.slice(panel.indexOf("height: '100%'"))
   assert.match(head.slice(0, 200), /overflow: 'hidden'/, 'the panel hides overflow')
 })
 
-test('the preview row is capped so the tracks keep most of the height', () => {
-  const start = panel.indexOf('maxHeight: \'38%\'')
-  assert.ok(start > 0, 'the preview row has a height cap')
-  const row = panel.slice(Math.max(0, start - 400), start + 20)
-  assert.match(row, /flex: '0 0 auto'/, 'the row does not grow')
+test('the picture sits in a right-hand column instead of a row above the tracks', () => {
+  // 方案 §3 put the picture and the properties in one docked column on the right,
+  // and gave the row it used to occupy back to the tracks: 「视频横跨上半区，属性
+  // 跟着增高」 was the problem. The cap that used to protect the tracks is gone
+  // with the row itself — what protects them now is that the column is a sibling
+  // of the timeline, not a block above it.
+  assert.equal(/maxHeight: '38%'/.test(panel), false, 'the top preview row is gone')
+  const studioAt = panel.indexOf("h('div', { style: { display: 'flex', gap: 8, flex: 1, minHeight: 0 } }")
+  assert.ok(studioAt > 0, 'the studio is one row')
+  const studio = panel.slice(studioAt, panel.indexOf('previewBig && project.video?.path', studioAt))
+  const timelineAt = studio.indexOf('h(Timeline,')
+  const asideAt = studio.indexOf("h('aside',")
+  assert.ok(timelineAt > 0 && asideAt > 0, 'the tracks and the column both render')
+  assert.ok(timelineAt < asideAt, 'the column comes after the tracks, not over them')
+  assert.match(studio, /flex: '0 0 clamp\(270px, 22vw, 355px\)'/, 'the column is wide enough for an EQ row, and yields on a narrow panel')
+  assert.match(studio, /flex: '1 1 0'/, 'the tracks take whatever the column does not')
+  // 方案 §3: 「没有视频就不创建预览区」 — a pure-audio project must not reserve a
+  // black box for a picture it does not have.
+  assert.match(studio, /project\.video\?\.path/, 'the picture block is conditional on having a picture')
 })
 
-test('clip properties sit beside the preview, not below the timeline', () => {
-  // The user was explicit: the item properties belong to the right of the video,
-  // the way 剪映 lays them out, and the column has to be wide enough for an EQ row
-  // (type / Hz / dB / Q / delete) — "右侧固定加宽一些，剩余的给左侧的视频窗口区".
-  const previewAt = panel.indexOf('h(Preview')
-  const columnAt = panel.indexOf("flex: fxEditor ? '0 0 420px' : '0 0 340px'")
-  const timelineAt = panel.indexOf('h(Timeline')
-  assert.ok(previewAt > 0 && columnAt > 0 && timelineAt > 0, 'all three render')
-  assert.ok(columnAt > previewAt, 'the properties column comes after the preview in document order')
-  assert.ok(columnAt < timelineAt, 'and before the timeline, so they share its row')
-  // The column is a fixed width and the picture takes the rest. It also has to
-  // yield on a squeezed panel (wide right sidebar), or the picture becomes a
-  // thumbnail — hence the `maxWidth` valve rather than a hard width.
-  const row = panel.slice(panel.indexOf('h(Preview') - 700, timelineAt)
-  assert.match(row, /flex: '1 1 0'/, 'the picture takes the space the column does not')
-  assert.match(row, /flex: fxEditor \? '0 0 420px' : '0 0 340px'/, 'the column is a fixed width, wider while a chain is open')
-  assert.match(row, /maxWidth: '55%'/, 'and it yields instead of squeezing the picture to nothing')
-  // The column holds one editor at a time: the clip's own fields, or a chain.
-  // Both have to be inside the row, between the picture and the timeline.
-  const body = panel.slice(columnAt, timelineAt)
-  assert.match(body, /h\(ClipProperties/, 'the clip properties render inside the column')
+test('the right column holds the properties, the chain and the bin, and scrolls on its own', () => {
+  const asideAt = panel.indexOf("h('aside',")
+  assert.ok(asideAt > 0, 'the dock exists')
+  const body = panel.slice(asideAt, panel.indexOf('previewBig && project.video?.path', asideAt))
+  assert.match(body, /h\(Preview/, 'the picture lives at the top of the column')
+  assert.match(body, /h\(ClipProperties/, 'the clip properties render in the column')
   assert.match(body, /h\(FxEditor/, 'and so does the effect-chain editor it swaps to')
+  assert.match(body, /h\(MaterialBin/, 'the material bin opens here too, instead of holding a permanent row')
+  // 方案 §3: 「片段属性过长只滚右栏」. The column keeps its height and scrolls
+  // inside it, so a long chain cannot squeeze the tracks.
+  assert.match(body, /flex: 1, minHeight: 0, overflow: 'auto'/, 'the column body is the only scroller on that side')
+  assert.match(body, /aspectRatio: '16 \/ 9'/, 'the picture keeps its 16:9 box inside the column')
 })
 
 test('the timeline is the only scrolling area', () => {
@@ -149,13 +192,18 @@ test('tracks are compact enough to fit several on screen', () => {
   assert.ok(height * 4 <= 230, `four rows must fit in 230px, four rows take ${height * 4}px`)
 })
 
-test('every track row is the same height, selected or not', () => {
+test('every track row follows the chosen density, never the selection', () => {
   // An "active" row used to be 16px taller. That fired on Alt-drag range
   // selection too, so selecting a 20–35s stretch silently made that one track
   // taller than its neighbours — it read as a rendering bug, not as emphasis.
+  // 交互稿 二稿 §3 replaced that accident with two deliberate tiers.
   assert.equal(/TRACK_HEIGHT_ACTIVE/.test(timeline), false, 'there is no separate active height')
   const row = functionSource(timeline, 'TrackRow')
-  assert.match(row, /const height = TRACK_HEIGHT\b/, 'the row uses the one track height')
+  assert.match(row, /const height = rowHeight\b/, 'the row takes the row height it is given')
+  assert.match(timeline, /export const TRACK_HEIGHT = 52/, 'standard is 52px')
+  assert.match(timeline, /export const TRACK_HEIGHT_COMPACT = 40/, 'compact is the 40px the draft names')
+  // Both are exported so the tool row can switch them without knowing the numbers.
+  assert.match(panel, /rowHeight: density === 'compact' \? TRACK_HEIGHT_COMPACT : TRACK_HEIGHT/, 'the tool row decides which tier, and nothing else does')
 })
 
 test('the track head is never taller than the track it labels', () => {

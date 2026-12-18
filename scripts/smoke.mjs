@@ -5,11 +5,24 @@
  * exercises every registered tool once.
  */
 import { readFile, rm } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
-import { apply, inject, name } from '../src/index.js'
-import { parseWav } from '../src/audio/wav.js'
-import { projectDir } from '../src/project/paths.js'
-import { findFfmpeg } from '../src/tools/shared.js'
+import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+
+// Run against a scratch config, not the person's real one. The smoke test
+// exercises every tool, so it needs every switch on — and a saved switch (or a
+// saved default font, or an output folder) must never decide whether the test
+// passes. This has to be set before src/config.js is imported below.
+const smokeConfig = join(tmpdir(), `anyaudio-smoke-${process.pid}.json`)
+process.env.ANYAUDIO_CONFIG = smokeConfig
+
+const { apply, inject, name } = await import('../src/index.js')
+const { parseWav } = await import('../src/audio/wav.js')
+const { projectDir } = await import('../src/project/paths.js')
+const { findFfmpeg } = await import('../src/tools/shared.js')
+
+process.on('exit', () => {
+  rm(smokeConfig, { force: true }).catch(() => {})
+})
 
 const repoRoot = resolve('.')
 const exec = { agent: { workspaceRoot: repoRoot } }
@@ -42,7 +55,8 @@ const step = async (label, run) => {
   }
 }
 
-const EXPECTED_TOOLS = ['anyaudio_sources', 'anyaudio_music', 'anyaudio_sing', 'anyaudio_tts', 'anyaudio_sfx', 'anyaudio_project']
+const EXPECTED_TOOLS = ['anyaudio_sources', 'anyaudio_music', 'anyaudio_sing', 'anyaudio_tts', 'anyaudio_sfx', 'anyaudio_ears', 'anyaudio_project']
+const EXPECTED_SKILLS = ['anyaudio']
 
 console.log(`plugin: ${name}, inject: ${JSON.stringify(inject)}`)
 apply(ctx, {})
@@ -51,9 +65,19 @@ await new Promise((resolveWait) => setTimeout(resolveWait, 120))
 check('every tool registered', EXPECTED_TOOLS.every((tool) => tools.has(tool)) && tools.size === EXPECTED_TOOLS.length, [...tools.keys()].join(', '))
 check('tool output.render present', [...tools.values()].every((tool) => typeof tool.output?.render === 'function'))
 check('tool parameters are JSON Schema objects', [...tools.values()].every((tool) => tool.parameters?.type === 'object'))
-check('both skills registered', skills.length === 2 && skills.every((skill) => typeof skill.name === 'string' && skill.content.length > 3000), skills.map((skill) => `${skill.name} (${skill.content.length} chars)`).join(', '))
+check(
+  'every skill registered',
+  skills.length === EXPECTED_SKILLS.length
+    && EXPECTED_SKILLS.every((name) => skills.some((skill) => skill.name === name))
+    && skills.every((skill) => typeof skill.name === 'string' && skill.content.length > 3000),
+  skills.map((skill) => `${skill.name} (${skill.content.length} chars)`).join(', '),
+)
 check('system prompt hint registered', sections.length === 1 && sections[0].name === 'any-audio', `order ${sections[0]?.order}`)
-check('prompt mentions every tool', EXPECTED_TOOLS.every((tool) => sections[0]?.text?.includes(tool)))
+// The harness reads `section.text(context)` synchronously during request
+// assembly and never awaits it, so the smoke run has to call it the same way —
+// `text` is a function now, because it follows the per-tool switches.
+const promptText = typeof sections[0]?.text === 'function' ? sections[0].text({}) : sections[0]?.text
+check('prompt mentions every tool', EXPECTED_TOOLS.every((tool) => typeof promptText === 'string' && promptText.includes(tool)))
 check(
   'registration logged without errors',
   logs.every((line) => !/failed/i.test(line) && (!/unavailable/i.test(line) || /webServer is unavailable/.test(line))),

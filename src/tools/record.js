@@ -257,5 +257,5 @@ export const recordToolDefinition = finalizeTool({
 })
 
 export function registerRecordTool(ctx) {
-  ctx.tools.register(recordToolDefinition)
+  return ctx.tools.register(recordToolDefinition)
 }

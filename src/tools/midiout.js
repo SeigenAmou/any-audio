@@ -320,5 +320,5 @@ export const midioutToolDefinition = finalizeTool({
 })
 
 export function registerMidioutTool(ctx) {
-  ctx.tools.register(midioutToolDefinition)
+  return ctx.tools.register(midioutToolDefinition)
 }

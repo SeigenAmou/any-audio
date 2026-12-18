@@ -111,8 +111,12 @@ await test('a gap between notes also starts a new phrase', () => {
 
 await test('tool definition is discoverable with correct schema', () => {
   assert.equal(singToolDefinition.name, 'anyaudio_sing')
-  assert.deepEqual(singToolDefinition.parameters.required, ['notes', 'projectId'])
+  assert.deepEqual(singToolDefinition.parameters.required, ['projectId'], 'notes or earsJob supplies the melody')
+  assert.equal(singToolDefinition.parameters.properties.notes.type, 'array')
+  assert.equal(singToolDefinition.parameters.properties.earsJob.type, 'string')
+  assert.equal(singToolDefinition.parameters.properties.lyricEdits.type, 'array')
   assert.ok(singToolDefinition.description.includes('startSec, durSec, midi'))
+  assert.ok(singToolDefinition.description.includes('earsJob'))
   assert.ok(singToolDefinition.description.includes('regenerat'))
   assert.equal(typeof singToolDefinition.output.render, 'function')
 })
@@ -183,6 +187,25 @@ await test('renderer produces non-empty text without undefined/NaN', async () =>
   const text = blocks.map((block) => block.text).join('\n')
   assert.ok(text.trim().length > 0)
   assert.ok(!/undefined|NaN/.test(text), text)
+})
+
+await test('notes schema describes an array of arrays', () => {
+  // Each note is itself an array: [startSec, durSec, midi|null, lyric]. Declaring
+  // `items` as a scalar makes strict JSON-Schema hosts reject the whole `notes`
+  // array, which surfaces as "notes must be a non-empty array" even though the
+  // payload is valid. Keep the shape here so it cannot regress silently.
+  const notes = singToolDefinition.parameters.properties.notes
+  assert.equal(notes.type, 'array')
+  assert.equal(notes.items?.type, 'array', 'every note is an array')
+  assert.ok(Array.isArray(notes.items.items?.oneOf), 'note fields are scalars')
+  const sample = [[0, 0.5, 67, 'Hush'], [0.5, 0.5, null, '']]
+  for (const note of sample) {
+    assert.ok(Array.isArray(note))
+    assert.ok(note.length >= 3 && note.length <= 4)
+    for (const field of note) {
+      assert.ok(field === null || typeof field === 'number' || typeof field === 'string')
+    }
+  }
 })
 
 // ---------------------------------------------------------------------------

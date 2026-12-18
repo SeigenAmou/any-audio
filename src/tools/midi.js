@@ -277,5 +277,5 @@ export const midiToolDefinition = finalizeTool({
 })
 
 export function registerMidiTool(ctx) {
-  ctx.tools.register(midiToolDefinition)
+  return ctx.tools.register(midiToolDefinition)
 }

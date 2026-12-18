@@ -1,4 +1,5 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { anyaudioHome } from './audio/home.js'
@@ -14,6 +15,13 @@ export const CONFIG_VERSION = 1
 
 export const DEFAULTS = {
   version: CONFIG_VERSION,
+  tools: {
+    music: true,
+    sfx: true,
+    tts: true,
+    sing: true,
+    sources: true,
+  },
   ui: {
     language: 'auto',
     onboardedVersion: 0,
@@ -53,6 +61,12 @@ export const DEFAULTS = {
     device: 'auto',
     idleSec: 60,
   },
+  // Ears: own root, own runtime, own switch. Only preferences live here — what
+  // is installed is read from disk, never recorded in the config.
+  ears: {
+    language: 'auto',
+    threads: 4,
+  },
   music: {
     font: '',
     peakDb: -3,
@@ -91,6 +105,7 @@ export const DEFAULTS = {
 
 const PROVIDERS = ['edge', 'mimo', 'deepseek']
 const UI_LANGUAGES = ['auto', 'zh', 'en']
+const EARS_LANGUAGES = ['auto', 'zh', 'en']
 // The running worker (engine/worker.py) and the tool schema (tools/sing.js) both
 // speak auto/cpu/cuda - not "gpu" - so validation must accept exactly those.
 const SINGING_DEVICES = ['auto', 'cpu', 'cuda']
@@ -100,6 +115,7 @@ const EDGE_VOICES = [
   'en-US-AriaNeural', 'en-US-JennyNeural', 'en-US-GuyNeural',
   'ja-JP-NanamiNeural',
 ]
+const TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources', 'ears']
 export const TTS_PROVIDER_IDS = PROVIDERS
 export { EDGE_VOICES }
 
@@ -247,6 +263,20 @@ export function normalizeConfig(input) {
   const raw = isPlainObject(input) ? input : {}
   if (!isPlainObject(input)) issues.push('config is not a JSON object; defaults are used')
 
+  const toolsRaw = isPlainObject(raw.tools) ? raw.tools : {}
+  const tools = {}
+  for (const id of TOOL_IDS) {
+    const value = toolsRaw[id]
+    if (value === undefined) {
+      tools[id] = true
+    } else if (typeof value === 'boolean') {
+      tools[id] = value
+    } else {
+      issues.push(`tools.${id} must be a boolean; using true`)
+      tools[id] = true
+    }
+  }
+
   const uiRaw = isPlainObject(raw.ui) ? raw.ui : {}
   const language = UI_LANGUAGES.includes(uiRaw.language) ? uiRaw.language : DEFAULTS.ui.language
   if (uiRaw.language !== undefined && language !== uiRaw.language) issues.push(`ui.language "${String(uiRaw.language)}" is unknown; using "${language}"`)
@@ -267,6 +297,12 @@ export function normalizeConfig(input) {
   const singingRaw = isPlainObject(raw.singing) ? raw.singing : {}
   const singingDevice = SINGING_DEVICES.includes(singingRaw.device) ? singingRaw.device : DEFAULTS.singing.device
   if (singingRaw.device !== undefined && singingDevice !== singingRaw.device) issues.push(`singing.device "${String(singingRaw.device)}" is unknown; using "${singingDevice}"`)
+
+  const earsRaw = isPlainObject(raw.ears) ? raw.ears : {}
+  const earsLanguage = EARS_LANGUAGES.includes(earsRaw.language) ? earsRaw.language : DEFAULTS.ears.language
+  if (earsRaw.language !== undefined && earsLanguage !== earsRaw.language) {
+    issues.push(`ears.language "${String(earsRaw.language)}" is unknown; using "${earsLanguage}"`)
+  }
 
   const musicRaw = isPlainObject(raw.music) ? raw.music : {}
   const music = {
@@ -356,6 +392,7 @@ export function normalizeConfig(input) {
     issues,
     config: {
       version: CONFIG_VERSION,
+      tools,
       ui: {
         language,
         onboardedVersion,
@@ -392,6 +429,10 @@ export function normalizeConfig(input) {
           : DEFAULTS.singing.voicebank,
         device: singingDevice,
         idleSec: Math.round(clampNumber(singingRaw.idleSec, 0, 3600, DEFAULTS.singing.idleSec)),
+      },
+      ears: {
+        language: earsLanguage,
+        threads: Math.round(clampNumber(earsRaw.threads, 1, 32, DEFAULTS.ears.threads)),
       },
       music,
       vst3: { plugins: vst3Plugins, hidden: vst3Hidden, timbres: vst3Timbres },
@@ -485,6 +526,35 @@ function normalizeHzText(value, fallback) {
 
 let cache = { path: null, mtimeMs: 0, size: 0, value: null }
 
+const configListeners = new Set()
+
+/**
+ * Observe successful config writes.
+ *
+ * `updateConfig` and `resetConfig` are the only writers, so a listener here sees
+ * every change the settings page makes. The tool switches use it to swap their
+ * own registration: DSH no longer decides per step whether a tool takes part, so
+ * a tool that is switched off has to leave the registry itself.
+ *
+ * A listener that throws must not fail the write that fired it, so failures are
+ * swallowed here rather than returned to the settings page.
+ */
+export function onConfigChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  configListeners.add(listener)
+  return () => configListeners.delete(listener)
+}
+
+function notifyConfigChange(config) {
+  for (const listener of [...configListeners]) {
+    try {
+      listener(config)
+    } catch {
+      // A broken observer must not fail the write it observed.
+    }
+  }
+}
+
 /**
  * Read the shared config. A missing file is normal: defaults are returned and
  * saved lazily by the first write (the settings page), never by a tool call.
@@ -515,6 +585,45 @@ export async function readConfig() {
   return { path, config: normalized.config, issues, exists: true, mtimeMs: info.mtimeMs }
 }
 
+/**
+ * Read the shared config synchronously.
+ *
+ * The system prompt renders its text during request assembly, where DSH calls a
+ * section's `text` function and uses the return value immediately — it never
+ * awaits one, so an async function here would hand the harness a Promise and
+ * break every conversation. This entry point exists for exactly that caller and
+ * shares `cache` with {@link readConfig}, so a normal settings read and a prompt
+ * render never parse the file twice.
+ *
+ * A missing or unreadable file is not an error: DEFAULTS are returned, which is
+ * the same answer `readConfig` gives.
+ */
+export function readConfigSync() {
+  const path = configPath()
+  let info = null
+  try {
+    info = statSync(path)
+  } catch {
+    const normalized = normalizeConfig(DEFAULTS)
+    return { path, config: normalized.config, issues: [], exists: false, mtimeMs: 0 }
+  }
+  if (cache.path === path && cache.mtimeMs === info.mtimeMs && cache.size === info.size && cache.value) {
+    return { path, config: cache.value.config, issues: cache.value.issues, exists: true, mtimeMs: info.mtimeMs }
+  }
+  let parsed
+  let issues = []
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    parsed = {}
+    issues.push(`existing config could not be parsed (${error instanceof Error ? error.message : String(error)}); defaults are used`)
+  }
+  const normalized = normalizeConfig(parsed)
+  issues = [...issues, ...normalized.issues]
+  cache = { path, mtimeMs: info.mtimeMs, size: info.size, value: { config: normalized.config, issues } }
+  return { path, config: normalized.config, issues, exists: true, mtimeMs: info.mtimeMs }
+}
+
 async function writeConfigFile(path, config) {
   await mkdir(dirname(path), { recursive: true })
   const temporary = `${path}.tmp-${process.pid}-${Date.now()}`
@@ -533,6 +642,7 @@ export async function updateConfig(patch) {
   const path = configPath()
   await writeConfigFile(path, normalized.config)
   cache = { path, mtimeMs: 0, size: 0, value: null }
+  notifyConfigChange(normalized.config)
   return { path, config: normalized.config, issues: normalized.issues }
 }
 
@@ -541,6 +651,7 @@ export async function resetConfig() {
   const path = configPath()
   await writeConfigFile(path, normalized.config)
   cache = { path, mtimeMs: 0, size: 0, value: null }
+  notifyConfigChange(normalized.config)
   return { path, config: normalized.config }
 }
 

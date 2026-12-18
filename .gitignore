@@ -1,4 +1,10 @@
 node_modules/
+dist/
+dist-codex/
+codex/bridge/public/editor.js
+codex/bridge/public/settings.js
+workbuddy/bridge/public/editor.js
+workbuddy/bridge/public/settings.js
 .venv/
 __pycache__/
 *.pyc
@@ -23,6 +29,7 @@ docs/assets/settings-*.png
 docs/*.md
 !docs/source-protocol.md
 docs/any-audio/
+docs/bak
 dsh-image-gen/
 output
 .tmp-*
